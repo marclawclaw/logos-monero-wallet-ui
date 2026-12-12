@@ -7,6 +7,7 @@
 
 #include "logos_sdk.h"
 #include "monero_wallet_ui_backend.h"
+#include "backend_ahead.h"
 
 namespace {
 QJsonObject parse(const QString &s) { return QJsonDocument::fromJson(s.toUtf8()).object(); }
@@ -1142,6 +1143,303 @@ private slots:
         QVERIFY(intents().responds.isEmpty());
         QVERIFY(finished <= 1);
         QVERIFY(logged("refused monero.accounts.manage for probe_backend as the app has closed"));
+    }
+
+    // ---- monero.wallet.review_send with exactAmount ----
+
+    // Already previewed as one transaction paying exactly what was asked: on the sheet, saying so.
+    void anExactReviewThatIsExactIsShown() {
+        start();
+        wallet().answer("send_status", "{\"ok\":true,\"requestId\":\"s7\",\"requester\":\"probe_backend\",\"state\":\"previewed\","
+                                       "\"preview\":{\"amount\":\"250000000000\",\"amountXmr\":\"0.250000000000\",\"txCount\":1}}");
+        b->deliver("d70", "monero.wallet.review_send", "{\"requestId\":\"s7\",\"exactAmount\":\"0.25\"}", "probe_backend");
+        QTRY_COMPARE_WITH_TIMEOUT(b->sendRequestId(), QStringLiteral("s7"), 5000);
+        QCOMPARE(parse(b->reviewJson()).value("exactAmount").toString(), QStringLiteral("0.25"));
+        QTest::qWait(1000);
+        QVERIFY(intents().responds.isEmpty());
+        QCOMPARE(wallet().count("cancel_send"), 0);
+    }
+
+    // Already previewed as two transactions: never on the sheet, cancelled, and the review failed.
+    void anExactReviewSplitInTwoIsRefusedAndCancelled() {
+        start();
+        wallet().answer("send_status", "{\"ok\":true,\"requestId\":\"s7\",\"requester\":\"probe_backend\",\"state\":\"previewed\","
+                                       "\"preview\":{\"amount\":\"250000000000\",\"amountXmr\":\"0.250000000000\",\"txCount\":2}}");
+        b->deliver("d71", "monero.wallet.review_send", "{\"requestId\":\"s7\",\"exactAmount\":\"0.25\"}", "probe_backend");
+        QTRY_COMPARE_WITH_TIMEOUT(intents().responds.size(), 1, 5000);
+        QCOMPARE(intents().responds.at(0).error, QStringLiteral("failed"));
+        QCOMPARE(b->sendRequestId(), QString());
+        QCOMPARE(wallet().count("cancel_send"), 1);
+        QVERIFY(logged("it needs 2 transactions, and one paying exactly 0.25 XMR was asked for"));
+    }
+
+    // Previewed for another amount than the one asked: refused alike.
+    void anExactReviewForAnotherAmountIsRefused() {
+        start();
+        wallet().answer("send_status", "{\"ok\":true,\"requestId\":\"s7\",\"requester\":\"probe_backend\",\"state\":\"previewed\","
+                                       "\"preview\":{\"amount\":\"249990000000\",\"amountXmr\":\"0.249990000000\",\"txCount\":1}}");
+        b->deliver("d72", "monero.wallet.review_send", "{\"requestId\":\"s7\",\"exactAmount\":\"0.25\"}", "probe_backend");
+        QTRY_COMPARE_WITH_TIMEOUT(intents().responds.size(), 1, 5000);
+        QCOMPARE(intents().responds.at(0).error, QStringLiteral("failed"));
+        QCOMPARE(wallet().count("cancel_send"), 1);
+        QVERIFY(logged("it pays 0.249990000000 XMR, not exactly the 0.25 XMR asked for"));
+    }
+
+    // Still preparing when handed over, then previewed split: taken off the sheet before the person
+    // could see its Send, with a line saying why, cancelled, and the review failed.
+    void anExactReviewThatSplitsWhilePreparingLeavesTheSheet() {
+        start();
+        wallet().answer("send_status", "{\"ok\":true,\"requestId\":\"s7\",\"requester\":\"probe_backend\",\"state\":\"preparing\"}");
+        b->deliver("d73", "monero.wallet.review_send", "{\"requestId\":\"s7\",\"exactAmount\":\"1\"}", "probe_backend");
+        QTRY_COMPARE_WITH_TIMEOUT(b->sendRequestId(), QStringLiteral("s7"), 5000);
+        QStringList seen;
+        QObject::connect(b, &MoneroWalletUiSimpleSource::sendStatusJsonChanged, b, [this, &seen] {
+            seen << parse(b->sendStatusJson()).value("state").toString();
+        });
+        wallet().answer("send_status", "{\"ok\":true,\"requestId\":\"s7\",\"requester\":\"probe_backend\",\"state\":\"previewed\","
+                                       "\"preview\":{\"amount\":\"1000000000000\",\"amountXmr\":\"1.000000000000\",\"txCount\":3}}");
+        QTRY_COMPARE_WITH_TIMEOUT(intents().responds.size(), 1, 5000);
+        QCOMPARE(intents().responds.at(0).dispatch, QStringLiteral("d73"));
+        QCOMPARE(intents().responds.at(0).error, QStringLiteral("failed"));
+        QVERIFY(!seen.contains(QStringLiteral("previewed")));
+        QCOMPARE(b->sendRequestId(), QString());
+        QCOMPARE(b->reviewJson(), QString());
+        QCOMPARE(wallet().count("cancel_send"), 1);
+        QVERIFY(b->sendError().contains(QStringLiteral("it needs 3 transactions")));
+    }
+
+    // An exact review sent and answered as any other, with its one txid.
+    void anExactReviewIsAnsweredWithItsTxid() {
+        start();
+        wallet().answer("send_status", "{\"ok\":true,\"requestId\":\"s7\",\"requester\":\"probe_backend\",\"state\":\"previewed\","
+                                       "\"preview\":{\"amount\":\"120000000000\",\"amountXmr\":\"0.120000000000\",\"txCount\":1}}");
+        b->deliver("d74", "monero.wallet.review_send", "{\"requestId\":\"s7\",\"exactAmount\":\"0.12\"}", "probe_backend");
+        QTRY_COMPARE_WITH_TIMEOUT(b->sendRequestId(), QStringLiteral("s7"), 5000);
+        wallet().answer("confirm_send", "{\"ok\":true,\"jobId\":\"b1\"}");
+        b->confirmSend();
+        wallet().answer("send_status", "{\"ok\":true,\"requestId\":\"s7\",\"requester\":\"probe_backend\",\"state\":\"sent\",\"txids\":\"t7\","
+                                       "\"preview\":{\"amount\":\"120000000000\",\"txCount\":1}}");
+        QTRY_COMPARE_WITH_TIMEOUT(intents().responds.size(), 1, 5000);
+        QVERIFY(intents().responds.at(0).ok);
+        QCOMPARE(parse(intents().responds.at(0).dataJson).value("txids").toString(), QStringLiteral("t7"));
+        QCOMPARE(wallet().count("cancel_send"), 0);
+    }
+
+    void anExactAmountThatIsNoAmountIsABadRequest() {
+        start();
+        for (const char *p : {"{\"requestId\":\"s7\",\"exactAmount\":\"0\"}", "{\"requestId\":\"s7\",\"exactAmount\":\"0.0000000000001\"}",
+                              "{\"requestId\":\"s7\",\"exactAmount\":0.25}", "{\"requestId\":\"s7\",\"exactAmount\":\"1,5\"}"})
+            b->deliver(QStringLiteral("d75-%1").arg(intents().responds.size()), "monero.wallet.review_send", p, "probe_backend");
+        QTRY_COMPARE_WITH_TIMEOUT(intents().responds.size(), 4, 5000);
+        for (const FakeIntents::Respond &r : intents().responds) QCOMPARE(r.error, QStringLiteral("bad_request"));
+        QCOMPARE(wallet().count("send_status"), 0);
+    }
+
+    // ---- monero.wallet.receive_address ----
+
+    // Held on screen until the person picks; a new address is made then, with the label asked for,
+    // and handed over with where it came from.
+    void aReceiveAddressSharesANewAddress() {
+        start();
+        QSignalSpy shown(b, SIGNAL(shareRequested(QString)));
+        b->deliver("d80", "monero.wallet.receive_address", "{\"label\":\"zXMR redemption 4\",\"fresh\":true}", "zxmr_backend");
+        QTRY_COMPARE_WITH_TIMEOUT(shown.count(), 1, 5000);
+        const QJsonObject share = parse(b->shareJson());
+        QCOMPARE(share.value("request").toString(), QStringLiteral("d80"));
+        QCOMPARE(share.value("kind").toString(), QStringLiteral("address"));
+        QCOMPARE(share.value("requester").toString(), QStringLiteral("zxmr_backend"));
+        QCOMPARE(share.value("label").toString(), QStringLiteral("zXMR redemption 4"));
+        QCOMPARE(share.value("fresh").toBool(), true);
+        QTest::qWait(500);
+        QVERIFY(intents().responds.isEmpty());
+        QCOMPARE(wallet().count("create_subaddress"), 0);
+        QCOMPARE(b->shareAddress("d80", 0), QStringLiteral("a new address was asked for"));
+        wallet().answer("create_subaddress", "{\"ok\":true,\"index\":5,\"address\":\"8NEW\"}");
+        QCOMPARE(b->shareAddress("d80", -1), QString());
+        QCOMPARE(wallet().count("create_subaddress"), 1);
+        QCOMPARE(wallet().calls.at(wallet().calls.size() - 2).method, QStringLiteral("create_subaddress"));
+        QCOMPARE(b->shareJson(), QString());
+        QTRY_COMPARE_WITH_TIMEOUT(intents().responds.size(), 1, 5000);
+        const FakeIntents::Respond r = intents().responds.at(0);
+        QCOMPARE(r.dispatch, QStringLiteral("d80"));
+        QVERIFY(r.ok);
+        QCOMPARE(parse(r.dataJson), (QJsonObject{{"address", "8NEW"}, {"wallet", "w"}, {"network", "stagenet"},
+                                                {"accountIndex", 0}, {"addressIndex", 5}, {"label", "zXMR redemption 4"}}));
+        QCOMPARE(b->shareAddress("d80", -1), QStringLiteral("this request is no longer waiting"));
+        QCOMPARE(wallet().count("create_subaddress"), 1);
+    }
+
+    // Not asked fresh: one of the wallet's own addresses, the primary one included.
+    void aReceiveAddressSharesAnAddressPicked() {
+        start();
+        wallet().answer("receive_info", "{\"ok\":true,\"address\":\"4PRIMARY\",\"subaddresses\":[{\"index\":0,\"address\":\"4PRIMARY\"},"
+                                        "{\"index\":2,\"address\":\"8TWO\",\"label\":\"rent\"}]}");
+        b->deliver("d81", "monero.wallet.receive_address", "{}", "zxmr_backend");
+        QTRY_COMPARE_WITH_TIMEOUT(b->shareJson().isEmpty(), false, 5000);
+        QCOMPARE(b->shareAddress("d81", 7), QStringLiteral("this wallet has no such address"));
+        QCOMPARE(b->shareAddress("d81", 2), QString());
+        QTRY_COMPARE_WITH_TIMEOUT(intents().responds.size(), 1, 5000);
+        const QJsonObject a = parse(intents().responds.at(0).dataJson);
+        QCOMPARE(a.value("address").toString(), QStringLiteral("8TWO"));
+        QCOMPARE(a.value("addressIndex").toInt(), 2);
+        QCOMPARE(a.value("label").toString(), QStringLiteral("rent"));
+        QCOMPARE(wallet().count("create_subaddress"), 0);
+    }
+
+    // Named for a wallet that isn't the one open, or with none open: nothing is handed over, and it waits.
+    void aReceiveAddressWaitsForItsWallet() {
+        start();
+        b->deliver("d82", "monero.wallet.receive_address", "{\"wallet\":\"savings\"}", "zxmr_backend");
+        QTRY_COMPARE_WITH_TIMEOUT(parse(b->shareJson()).value("wallet").toString(), QStringLiteral("savings"), 5000);
+        QCOMPARE(b->shareAddress("d82", -1), QStringLiteral("another wallet is open"));
+        wallet().answer("wallet_status", kClosed);
+        QCOMPARE(b->shareAddress("d82", -1), QStringLiteral("no wallet is open"));
+        wallet().answer("wallet_status", "{\"ok\":true,\"state\":\"ready\",\"wallet\":\"savings\",\"network\":\"mainnet\"}");
+        wallet().answer("create_subaddress", "{\"ok\":true,\"index\":1,\"address\":\"8S\"}");
+        QCOMPARE(b->shareAddress("d82", -1), QString());
+        QTRY_COMPARE_WITH_TIMEOUT(intents().responds.size(), 1, 5000);
+        const QJsonObject a = parse(intents().responds.at(0).dataJson);
+        QCOMPARE(a.value("wallet").toString(), QStringLiteral("savings"));
+        QCOMPARE(a.value("network").toString(), QStringLiteral("mainnet"));
+    }
+
+    // A new address the engine couldn't make leaves the request waiting, to try again or decline.
+    void aNewAddressThatFailsLeavesTheRequestWaiting() {
+        start();
+        b->deliver("d83", "monero.wallet.receive_address", "{}", "zxmr_backend");
+        QTRY_COMPARE_WITH_TIMEOUT(b->shareJson().isEmpty(), false, 5000);
+        wallet().answer("create_subaddress", "{\"ok\":false,\"error\":\"the wallet is busy (building a transaction); try again\"}");
+        QCOMPARE(b->shareAddress("d83", -1), QStringLiteral("the wallet is busy (building a transaction); try again"));
+        QVERIFY(!b->shareJson().isEmpty());
+        QTest::qWait(300);
+        QVERIFY(intents().responds.isEmpty());
+        b->dismissShare("d83");
+        QTRY_COMPARE_WITH_TIMEOUT(intents().responds.size(), 1, 5000);
+        QCOMPARE(intents().responds.at(0).error, QStringLiteral("cancelled"));
+        QCOMPARE(b->shareJson(), QString());
+    }
+
+    // Declining answers it cancelled; a decline for another request leaves it waiting.
+    void declingAShareAnswersCancelled() {
+        start();
+        b->deliver("d84", "monero.wallet.receive_address", "{}", "zxmr_backend");
+        QTRY_COMPARE_WITH_TIMEOUT(b->shareJson().isEmpty(), false, 5000);
+        b->dismissShare("an-earlier-request");
+        b->dismissShare("");
+        QTest::qWait(300);
+        QVERIFY(intents().responds.isEmpty());
+        b->dismissShare("d84");
+        b->dismissShare("d84");
+        QTRY_COMPARE_WITH_TIMEOUT(intents().responds.size(), 1, 5000);
+        QTest::qWait(300);
+        QCOMPARE(intents().responds.size(), 1);
+        QCOMPARE(intents().responds.at(0).error, QStringLiteral("cancelled"));
+    }
+
+    // One request to share at a time: a second waits for nobody, and is refused.
+    void aSecondShareIsRefusedWhileOneWaits() {
+        start();
+        b->deliver("d85", "monero.wallet.receive_address", "{}", "zxmr_backend");
+        b->deliver("d86", "monero.wallet.tx_key", QStringLiteral("{\"txid\":\"%1\"}").arg(QStringLiteral("ab").repeated(32)), "zxmr_backend");
+        QTRY_COMPARE_WITH_TIMEOUT(intents().responds.size(), 1, 5000);
+        QCOMPARE(intents().responds.at(0).dispatch, QStringLiteral("d86"));
+        QCOMPARE(intents().responds.at(0).error, QStringLiteral("failed"));
+        QCOMPARE(parse(b->shareJson()).value("request").toString(), QStringLiteral("d85"));
+    }
+
+    void aShareRequestOfTheWrongShapeIsABadRequest() {
+        start();
+        const QStringList receive = {"{\"wallet\":5}", "{\"fresh\":\"yes\"}", "{\"label\":7}",
+                                     QStringLiteral("{\"label\":\"%1\"}").arg(QStringLiteral("x").repeated(65)), "{\"label\":\"a\\nb\"}"};
+        const QStringList txKey = {"{}", "{\"txid\":\"abc\"}", QStringLiteral("{\"txid\":\"%1\"}").arg(QStringLiteral("zz").repeated(32)),
+                                   QStringLiteral("{\"txid\":\"%1\",\"wallet\":[]}").arg(QStringLiteral("ab").repeated(32))};
+        int n = 0;
+        for (const QString &p : receive) b->deliver(QStringLiteral("d87-%1").arg(n++), "monero.wallet.receive_address", p, "zxmr_backend");
+        for (const QString &p : txKey) b->deliver(QStringLiteral("d87-%1").arg(n++), "monero.wallet.tx_key", p, "zxmr_backend");
+        QTRY_COMPARE_WITH_TIMEOUT(intents().responds.size(), n, 5000);
+        for (const FakeIntents::Respond &r : intents().responds) QCOMPARE(r.error, QStringLiteral("bad_request"));
+        QCOMPARE(b->shareJson(), QString());
+    }
+
+    // ---- monero.wallet.tx_key ----
+
+    // The person types the password; it goes to monero_wallet_backend with the txid asked for, and the
+    // key goes only into the answer. A mistyped password leaves the request waiting.
+    void aTxKeyIsSharedWithThePassword() {
+        start();
+        const QString txid = QStringLiteral("AB").repeated(32);
+        const QString key = QStringLiteral("11").repeated(32) + QStringLiteral("22").repeated(32);
+        b->deliver("d90", "monero.wallet.tx_key", QStringLiteral("{\"txid\":\"%1\"}").arg(txid), "zxmr_backend");
+        QTRY_COMPARE_WITH_TIMEOUT(parse(b->shareJson()).value("kind").toString(), QStringLiteral("txKey"), 5000);
+        QCOMPARE(parse(b->shareJson()).value("txid").toString(), txid.toLower());
+        wallet().answer("reveal_tx_key", "{\"ok\":false,\"error\":\"wrong password\"}");
+        QCOMPARE(b->shareTxKey("d90", "nope"), QStringLiteral("wrong password"));
+        QTest::qWait(300);
+        QVERIFY(intents().responds.isEmpty());
+        QVERIFY(!b->shareJson().isEmpty());
+        wallet().answer("reveal_tx_key", QStringLiteral("{\"ok\":true,\"txid\":\"%1\",\"txKey\":\"%2\"}").arg(txid.toLower(), key));
+        QCOMPARE(b->shareTxKey("d90", "right"), QString());
+        const FakeWalletBackend::Call &c = wallet().calls.last();
+        QCOMPARE(c.method, QStringLiteral("reveal_tx_key"));
+        QCOMPARE(c.args, (QVariantList{QStringLiteral("right"), txid.toLower()}));
+        QTRY_COMPARE_WITH_TIMEOUT(intents().responds.size(), 1, 5000);
+        QVERIFY(intents().responds.at(0).ok);
+        QCOMPARE(parse(intents().responds.at(0).dataJson),
+                 (QJsonObject{{"txid", txid.toLower()}, {"txKey", key}, {"wallet", "w"}}));
+        QCOMPARE(b->shareJson(), QString());
+        QVERIFY(!b->shareJson().contains(key) && !b->lastError().contains(key));
+        for (const QString &l : g_log) QVERIFY2(!l.contains(key) && !l.contains(QStringLiteral("right")), qPrintable(l));
+    }
+
+    // A transaction this wallet didn't send has no key: answered failed at once, with the reason logged.
+    void aTxKeyTheWalletHasNotFails() {
+        start();
+        b->deliver("d91", "monero.wallet.tx_key", QStringLiteral("{\"txid\":\"%1\"}").arg(QStringLiteral("cd").repeated(32)), "zxmr_backend");
+        QTRY_COMPARE_WITH_TIMEOUT(b->shareJson().isEmpty(), false, 5000);
+        wallet().answer("reveal_tx_key", "{\"ok\":false,\"error\":\"no tx key for this transaction\"}");
+        QCOMPARE(b->shareTxKey("d91", "pw"), QStringLiteral("no tx key for this transaction"));
+        QTRY_COMPARE_WITH_TIMEOUT(intents().responds.size(), 1, 5000);
+        QCOMPARE(intents().responds.at(0).error, QStringLiteral("failed"));
+        QVERIFY(logged("answered failed: no tx key for this transaction"));
+        QCOMPARE(b->shareJson(), QString());
+    }
+
+    // A key that isn't one is never handed over.
+    void aTxKeyThatIsNoKeyFails() {
+        start();
+        b->deliver("d92", "monero.wallet.tx_key", QStringLiteral("{\"txid\":\"%1\"}").arg(QStringLiteral("cd").repeated(32)), "zxmr_backend");
+        QTRY_COMPARE_WITH_TIMEOUT(b->shareJson().isEmpty(), false, 5000);
+        wallet().answer("reveal_tx_key", "{\"ok\":true,\"txKey\":\"1234\"}");
+        QCOMPARE(b->shareTxKey("d92", "pw"), QStringLiteral("the wallet backend gave no transaction key"));
+        QTRY_COMPARE_WITH_TIMEOUT(intents().responds.size(), 1, 5000);
+        QVERIFY(!intents().responds.at(0).ok);
+    }
+
+    // Built against a monero_wallet_backend without reveal_tx_key, the intent is answered failed at
+    // once; with it, the call is made. Decided when the app is built: the typed client is generated.
+    void revealingATxKeyNeedsTheBackendsMethod() {
+        struct Without { QString reveal_view_key(const QString &) { return {}; } };
+        static_assert(!canRevealTxKey<Without>, "a backend without reveal_tx_key");
+        static_assert(canRevealTxKey<FakeWalletBackend>, "a backend with reveal_tx_key");
+        Without w;
+        QVERIFY(!parse(revealTxKey(w, QStringLiteral("pw"), QStringLiteral("ab"))).value("ok").toBool());
+    }
+
+    // An unload answers the share on screen cancelled, and waits for that answer.
+    void unloadingCancelsTheShareOnScreen() {
+        start();
+        bool finished = false;
+        b->_logosCoreSetUnloadFinished_([&finished] { finished = true; });
+        b->deliver("d93", "monero.wallet.tx_key", QStringLiteral("{\"txid\":\"%1\"}").arg(QStringLiteral("ef").repeated(32)), "zxmr_backend");
+        QTRY_COMPARE_WITH_TIMEOUT(b->shareJson().isEmpty(), false, 5000);
+        QCOMPARE(int(b->_logosCoreAboutToUnload_()), int(LogosShutdown::Asynchronous));
+        QTRY_VERIFY_WITH_TIMEOUT(finished, 5000);
+        QCOMPARE(intents().responds.size(), 1);
+        QCOMPARE(intents().responds.at(0).dispatch, QStringLiteral("d93"));
+        QCOMPARE(intents().responds.at(0).error, QStringLiteral("cancelled"));
+        QCOMPARE(b->shareJson(), QString());
+        QCOMPARE(b->shareTxKey("d93", "pw"), QStringLiteral("the app is closing"));
+        QCOMPARE(wallet().count("reveal_tx_key"), 0);
     }
 };
 

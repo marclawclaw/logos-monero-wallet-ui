@@ -23,7 +23,9 @@ and `monero_wallet_core_module` — not the number of UIs. That is untouched.
 The wallet password crosses as a **SLOT argument** only; the seed and view key are **SLOT return
 values** only, shown once and dropped, and cleared whenever the wallet closes or the user leaves
 Settings. Never a `PROP`: a PROP is cached in the replica and broadcast to every connected replica,
-so a secret in one leaks by construction.
+so a secret in one leaks by construction. A transaction key shared through `monero.wallet.tx_key`
+never reaches the view at all: the backend puts it straight into the intent's answer, and logs only
+the txid.
 
 `scripts/check-rep-passwords.py` in `logos-workspace` owns that rule and lists this repo under
 `SECRET_SLOTS` (secret SLOTs permitted, any secret PROP refused). **It does not run against this
@@ -37,54 +39,183 @@ offline signing.
 
 ## Intents
 
-The app **provides** four Monero capabilities so another app can reach this wallet:
+The app **provides** six Monero capabilities so another app can reach this wallet. Every one is
+asked through `intents_module` (`request(intent, params)`, then `result(handle, receipt)`), and the
+requester declares it under `uses` in its own `metadata.json`.
 
-| intent | shape |
-|---|---|
-| `monero.wallet.unlock` | `{ wallet }` — opens the password sheet for that wallet, answers when the open settles; a wrong password leaves it on the sheet to try again |
-| `monero.accounts.manage` | `handoff: true` — brings wallet management up and leaves the user here |
-| `monero.wallet.send` | `{ address, amount }`, `handoff: true` — fills the Send tab with that address and amount and shows it, under a line saying which app filled it. The person presses Review, checks and confirms here; the request itself sends nothing. Answers on arrival (see below) |
-| `monero.wallet.review_send` | `{ requestId }` — puts a send the requester prepared with `monero_wallet_backend.prepare_send` on the review sheet, saying which module prepared it. The person confirms or cancels here; the requester never confirms. Answers when the send settles (see below) |
+**What a requester gets back.** `ok` with the answer's data, or an error. `intents_module` passes a
+provider's `cancelled`, `bad_request` and `failed` on, and turns any other refusal into `failed`; the
+reason is in this app's log (`monero_wallet_ui: answered failed: <reason>`), never in the answer. It
+adds its own: `unavailable` (no Monero wallet installed, or not allowed), `not_declared` (your
+manifest doesn't list the intent in `uses`) and `timeout`. So `failed` says only "not done": each
+intent below says what to check before trying again.
 
-`monero.wallet.send` in detail:
+**The person decides here, in this app.** A request that needs the person waits on screen until they
+answer it, or `intents_module` gives up on it (10 minutes). If this app closes first, it is answered
+`cancelled` (`failed` for an unlock waiting on its open). Amounts are **strings**, XMR with at most 12
+decimal places (`"0.0005"`), never floats. Addresses are checked against the open wallet's network.
 
-- Both params are **strings**. `amount` is XMR with at most 12 decimal places (`"0.0005"`), never a float.
-- **`bad_request`**: a missing or non-string param, an address that is empty, contains whitespace or is over 256
-  characters, or an amount that fails the Send form's pattern or is zero. The address is checked against the
-  active network when the person presses Review, by `prepare_send`.
-- **`failed`** when the open wallet cannot spend (view-only), or a send is on screen, which is never
-  overwritten; the reason is in the log. Address and amount typed but not yet reviewed *are* replaced.
-- **ok** otherwise. With no wallet open, the fill waits for one, but only for ten minutes and only on the network
-  it arrived on; after that, or if the wallet that opens is view-only, it is dropped.
+| intent | params | answer (`ok`) | needs the person |
+|---|---|---|---|
+| `monero.wallet.unlock` | `{ wallet }` | `{}` once that wallet is open | the password, on the open sheet |
+| `monero.accounts.manage` | `{}`, hand-off | `{}` on arrival | – (the app comes forward) |
+| `monero.wallet.send` | `{ address, amount }`, hand-off | `{}` on arrival | Review, then Send, in the Send tab; nothing comes back |
+| `monero.wallet.review_send` | `{ requestId, exactAmount? }` | `{ requestId, txids }` once broadcast | Send or Cancel on the review sheet |
+| `monero.wallet.receive_address` | `{ wallet?, label?, fresh? }` | `{ address, wallet, network, accountIndex, addressIndex, label }` | which address, and Share, on the share sheet |
+| `monero.wallet.tx_key` | `{ txid, wallet? }` | `{ txid, txKey, wallet }` | the password, and Share, on the share sheet |
+
+### `monero.wallet.unlock { wallet }`
+
+Opens the password sheet for `wallet` (the backend registry's name, as `monero_wallet_backend.list_wallets`
+gives it).
+
+- **ok** `{}` once that wallet is open: at once if it already is, or when an open running for it settles.
+- **cancelled**: the person closed the sheet without opening, or the app's tab closed.
+- **bad_request**: `wallet` missing or empty.
+- **failed**: the open failed (not on a wrong password: the sheet stays, saying to try again), or the app
+  closed while the open ran. A second unlock ends the first on screen.
+
+### `monero.accounts.manage {}` (hand-off)
+
+Brings the app forward on its wallet management (Settings with a wallet open, the Wallets screen
+without). Answered `ok` on arrival.
+
+### `monero.wallet.send { address, amount }` (hand-off)
+
+Fills the Send tab with that address and amount and shows it, under a line saying which app filled it.
+The person presses Review, checks and confirms here; **the request sends nothing and returns nothing
+about the payment**: it is answered on arrival. For a payment the requester must hear about, use
+`review_send`.
+
+- **ok** `{}`: filled, or held. With no wallet open the fill waits for one, but only for ten minutes and
+  only on the network it arrived on; after that, or if the wallet that opens is view-only, it is dropped.
+  Address and amount typed but not yet reviewed are replaced.
+- **bad_request**: a missing or non-string param, an address that is empty, contains whitespace or is over
+  256 characters, or an amount that fails the Send form's pattern or is zero. The address is checked against
+  the active network when the person presses Review, by `prepare_send`.
+- **failed**: the open wallet can't spend (view-only), or a send is on screen, which is never overwritten.
 - It is not published to the web (`"web"` is not set), so a `basecamp://` link cannot raise it.
 
-`monero.wallet.review_send` in detail:
+### `monero.wallet.review_send { requestId, exactAmount? }`
 
-- **Answers**: ok with `{ requestId, txids }` once broadcast (`txids` is the backend's string, as the sheet shows
-  it); `cancelled` when the person cancels, dismisses, or closes the wallet first; `failed` otherwise, with the
-  reason in this app's log: the send failed (`preview expired`, …), the backend no longer knows it, or its
-  broadcast **may or may not have gone out**. Closing the app first cancels a send not yet confirmed at the
-  backend and answers `cancelled`, or `failed` if that cancel is refused or gets no answer; one confirmed is
-  answered as its status then reads: ok once sent, `failed` while it
-  may still go out. `intents_module` passes on only `cancelled`, `bad_request` and
-  `failed`, so `failed` is no proof that nothing was sent: before preparing the payment again, ask
-  `monero_wallet_backend.send_status(requestId)`, and if it is `unknown` or the backend no longer knows it, look
-  for the payment in the wallet's history. Never retry on `failed` alone, or the person may pay twice.
-- **Refusals**: `bad_request` (no `requestId` string); `failed` when no wallet is open, a send is on the sheet or
-  another hand-over is being adopted, the backend does not know the request (or it is no longer preparing or
-  previewed), or the backend recorded another module as the one that prepared it (only that module may hand it
-  over).
-- **The requester's side**: call `prepare_send` right before raising this, since a preview expires after 120 s,
-  and call `cancel_send` on any refusal. The backend holds one send in flight, so an abandoned one blocks every
-  send, this wallet's own included, until it expires.
-- While the hand-over is on the sheet, the Send form above it is hidden: its fields hold what the person typed,
-  not what they are approving.
-- The sheet says **"Prepared by <module>"** from the backend's own record of who called `prepare_send`
-  (`send_status.requester`). A backend too old to record it reports none: the hand-over is then accepted and the
-  sheet says only which app sent it here for review.
+Puts a send the requester prepared on the review sheet, saying which module prepared it. The requester
+never confirms: the person does, here.
 
-Of those four it **uses** none: managing wallets is a screen here, not a trip to a second app. A self-provided
-intent would dispatch to itself anyway, and the shell raises a chooser for every other case.
+1. Call `monero_wallet_backend.prepare_send({ address, amountXmr | amount, priority?, accountIndex? })`
+   from the same module that will raise this intent: the backend records who prepared a send, and only
+   that module may hand it over. A wallet must be open (raise `monero.wallet.unlock` first if
+   `wallet_status().state` isn't `ready` or `syncing`).
+2. Raise this intent right away: a preview expires 120 s after it is built.
+
+- **`exactAmount`** (optional, XMR string): the requester needs **one transaction paying exactly this
+  amount** to the send's address, the fee on top (a deposit to a bridge, say). The sheet then says "One
+  transaction for exactly … XMR". A preview that needs several transactions (`preview.txCount > 1`: wallet2
+  splits a payment whose inputs don't fit in one) or pays another amount is never shown: the wallet cancels
+  it at `monero_wallet_backend` and answers `failed`, and the Send tab says why. Read
+  `send_status(requestId).preview` to tell which (a split leaves `txCount`); to pay it, the person can
+  consolidate their outputs first (a send to their own address), or pay from another wallet. Without
+  `exactAmount` a split send is shown, with "It goes out as N transactions.", and `txids` lists them all.
+- **ok** `{ requestId, txids }` once broadcast: `txids` is the backend's string, comma-separated
+  transaction ids (one with `exactAmount`).
+- **cancelled**: the person cancelled or dismissed it, or closed the wallet first.
+- **bad_request**: no `requestId` string, or an `exactAmount` that isn't an amount (the pattern above, more
+  than zero).
+- **failed**: no wallet is open; a send is already on the sheet, or another hand-over is being taken; the
+  backend doesn't know the request, or it is no longer preparing or previewed; another module prepared it;
+  it isn't exact as asked; the send failed (`preview expired`, …); or the backend forgot it. **It also
+  covers a broadcast that may or may not have gone out**: `failed` is no proof that nothing was sent.
+  Before preparing the payment again, ask `send_status(requestId)`; if it is `unknown`, or the backend no
+  longer knows it, look for the payment in the wallet's history. Never retry on `failed` alone, or the
+  person may pay twice.
+- **On any refusal, call `cancel_send(requestId)`.** The backend holds one send in flight, so an
+  abandoned one blocks every send, this wallet's own included, until it expires.
+- Closing the app first cancels a send not yet confirmed and answers `cancelled` (`failed` if that cancel
+  is refused or gets no answer); one confirmed is answered as its status then reads: ok once sent, `failed`
+  while it may still go out.
+- While the hand-over is on the sheet, the Send form above it is hidden: its fields hold what the person
+  typed, not what they are approving. The sheet says **"Prepared by <module>"** from the backend's own
+  record (`send_status.requester`); a backend too old to record it reports none, and the sheet says only
+  which app sent it here.
+
+### `monero.wallet.receive_address { wallet?, label?, fresh? }`
+
+Asks the person for an address to be paid to, in account 0 (the account this app shows). The share sheet
+says which app asks, which wallet and network, and lets the person pick **a new address** (first, and
+chosen by default) or one the wallet already has, then **Share address** or **Decline**.
+
+- `wallet` (string, optional): only that wallet's address will do. "" is the same as leaving it out.
+- `label` (string, optional, at most 64 characters, no control characters): what the address is for. The
+  sheet shows it, and a new address is labelled with it in the wallet.
+- `fresh` (bool, optional): `true` offers only a new address, made when the person shares.
+- **ok** `{ address, wallet, network, accountIndex: 0, addressIndex, label }`: `address` the Monero address
+  (a subaddress, or the primary address for `addressIndex` 0), `wallet` and `network` where it belongs
+  (check the network against yours), `label` its label (may be "").
+- **cancelled**: the person declined (on the sheet, or on the Wallets screen while it waits), or the app closed.
+- **bad_request**: a param of the wrong type, a label too long or with control characters.
+- **failed**: another request to share waits on screen (one at a time, this kind or `tx_key`).
+- **Waiting**: with no wallet open, the Wallets screen says an address was asked for, with Decline; named
+  for a wallet, its open sheet comes up once. With another wallet open, the sheet says so and offers to
+  close it. If making a new address fails, the sheet says why and keeps the request, to try again or decline.
+
+### `monero.wallet.tx_key { txid, wallet? }`
+
+Asks the person to share the secret key of a transaction their wallet sent: wallet RPC's `get_tx_key`. With
+it anyone can check what that transaction paid to an address (`check_tx_key`), which is how a payment is
+proven to a third party. It can't spend anything, but it shows whom the person paid and how much, so the
+sheet says so, names the transaction (with its amount and date from Activity), and asks for the wallet's
+**password**, which unlocks the key here, in this app; the requester never sees it.
+
+- `txid` (string, 64 hex characters): a transaction this wallet sent. `wallet` (string, optional): the
+  wallet that sent it; left out, the open one.
+- **ok** `{ txid, txKey, wallet }`: `txKey` is hex, the main key followed by one key per output when the
+  transaction paid a subaddress, 32 bytes (64 hex characters) each, byte for byte `get_tx_key`'s `tx_key`.
+- **cancelled**: the person declined, or the app closed.
+- **bad_request**: `txid` missing or not 64 hex characters, or `wallet` not a string.
+- **failed**: another request to share waits; the wallet has no key for that transaction (another wallet
+  sent it, or it was restored from the seed after sending: wallet2 keeps tx keys only in the wallet file
+  that built them); or **this app's `monero_wallet_backend` can't reveal transaction keys yet** (see
+  "Needs from the backend": until then every `tx_key` is answered `failed` at once).
+- A wrong password, or a wallet busy building a transaction, leaves the sheet up, saying so, to try again.
+  Waiting works as for `receive_address`.
+
+**Why a separate intent, not a key returned by `review_send`.** The key needs the password, which this
+app holds for no longer than a call (the engine re-checks it for every secret, as for the seed and the
+view key). Returning it from `review_send` would mean asking for the password on the review sheet and
+holding it through the broadcast, or asking after "Sent" inside an intent that is about broadcasting. As
+its own intent the consent is about exactly one thing: this transaction's key, for this app. It also
+works for any payment the wallet sent (one made from the Send tab after `monero.wallet.send`, or found
+again after a crash), and a requester whose `review_send` answer was lost can still get the key, since
+it knows the txid. The cost is a second sheet in a pay-and-prove flow.
+
+### For zXMR: pay and prove a deposit, choose a payout address
+
+Pay and prove a deposit (one module of zXMR's makes every call below: the one that prepares the send
+must be the one that hands it over):
+
+1. If `monero_wallet_backend.wallet_status().state` is neither `ready` nor `syncing`, raise
+   `monero.wallet.unlock { wallet }` (a name from `list_wallets`), or `monero.accounts.manage` to let the
+   person open one.
+2. `monero_wallet_backend.prepare_send({ address: <reserve address>, amount: "<atomic units>" })` →
+   `{ requestId }` (`{ ok: false, code: "waiting_for_tor" }`: try again once the wallet has moved to Tor).
+3. Optionally poll `send_status(requestId)` until `previewed`, and stop early if `preview.txCount` isn't 1.
+4. Raise `monero.wallet.review_send { requestId, exactAmount: "<the same amount in XMR>" }` → ok
+   `{ requestId, txids }`, `txids` one txid. On any refusal: `cancel_send(requestId)`; on `failed`, read
+   `send_status(requestId)` before preparing again.
+5. Raise `monero.wallet.tx_key { txid }` → ok `{ txid, txKey, wallet }`. On `cancelled` the payment is made
+   but not provable yet: offer to ask again (the txid is all it needs).
+6. Prove it with `txid` and `txKey` once it is deep enough: `zxmr_module.prove_deposit(deposit, txid,
+   reserve, tx_key, "")`, the password left empty. No wallet password crosses zXMR.
+
+Choose a payout address:
+
+1. Raise `monero.wallet.receive_address { label: "zXMR redemption", fresh: true }` → ok
+   `{ address, wallet, network, … }`.
+2. Check `network` against the market's network, then use `address` in the redemption.
+
+### What this app uses
+
+Of the six it provides it **uses** none: managing wallets is a screen here, not a trip to a second app. A
+self-provided intent would dispatch to itself anyway, and the shell raises a chooser for every other case.
 
 It **uses** `monero.node.configure`: the node sheet's **Open Monero Node…** hands off to the
 app that runs the local node (`monerod_ui`). It also **uses** `tor.manage`: **Manage Tor…**, beside
@@ -95,9 +226,9 @@ the Tor that comes with Logos, hands off to the Tor app.
 Every intent goes through `intents_module` and this app's **backend**, `monero_wallet_ui_backend`;
 the view neither asks nor answers (`ci/no-qml-intents.sh`, run in CI, fails if it does).
 
-- The four it provides reach the backend's `deliver()`, which answers them and shows the person
+- The six it provides reach the backend's `deliver()`, which answers them and shows the person
   what arrived through the view: the open sheet, the Send tab filled in, the send on the review
-  sheet. `intents_module` passes on only `cancelled`, `bad_request` and `failed`, so every other
+  sheet, the share sheet. `intents_module` passes on only `cancelled`, `bad_request` and `failed`, so every other
   refusal or outcome reaches the requester as `failed`, its reason in the log. Closing the open
   sheet without opening, or Basecamp closing the app's tab, answers an unlock `cancelled`, and a
   second unlock ends the first on screen. An unlock for the wallet whose open is already running
@@ -132,6 +263,27 @@ the view neither asks nor answers (`ci/no-qml-intents.sh`, run in CI, fails if i
 Releases of `monerod_ui` and `tor_ui` that still answer only from their views don't answer this
 app, and an app that still asks this one from its view gets no answer: release them together.
 
+## Needs from the backend
+
+What the intents above need from `monero_wallet_backend` and `monero_wallet_core_module` that they don't
+have upstream yet. This app is built for them already; nothing here forks them.
+
+1. **`monero_wallet_backend.reveal_tx_key(password, txid)`**, for `monero.wallet.tx_key`. A custodian
+   method passing through to the engine, as `reveal_view_key` does: `{ ok, txid, txKey }`, or
+   `{ ok: false, error }` (`wrong password`, `no tx key for this transaction`, the engine's busy refusal).
+   It needs the engine's **`revealTxKey(password, txid)`** → `{ txid, txKey }` (main key then additional
+   keys, as `get_tx_key`), which upstream `monero_wallet_core_module` lacks: asked for in
+   logos-co/logos-monero-wallet-core-module#25, and in marclawclaw's fork (9014f8c). The typed client is
+   generated from the backend this app is built against (`src/backend_ahead.h`), so `tx_key` answers `failed` at
+   once until `flake.lock` brings in a backend with the method; then it works with no change here.
+2. **`prepare_send`'s `singleTransaction: true`** (wanted, not needed). wallet2's `create_transactions_2`
+   splits a payment it can't fit in one transaction, and the backend only reports `txCount` in the
+   preview. With the option, the engine's `create_transaction` would dispose of a build with
+   `txCount > 1` and fail with "this payment needs N transactions", so the requester hears it before
+   asking the person anything. Until then `review_send`'s `exactAmount` keeps a split payment off the
+   sheet and cancels it. Neither the backend nor the engine has a sweep or fee-from-amount option today:
+   the amount paid is the amount asked, the fee on top; if one is added, it must stay off unless asked.
+
 ## Backend
 
 The backend runs as the core module `monero_wallet_ui_backend` (`"backend": "module"`), not in
@@ -140,7 +292,7 @@ that backend as its custodian and approver (open, create, restore, Use Tor for, 
 close…); a release that still names `monero_wallet_ui` refuses those calls as `not authorized`.
 
 `nix run .#ui-tests` runs `tests/*.mjs` in Basecamp: the backend loads as a restricted core module
-(`backend-module.mjs`), `intents_module` delivers the four intents to it and the backend asks the
+(`backend-module.mjs`), `intents_module` delivers the six intents to it and the backend asks the
 two it uses (`intents.mjs`, with the fixture apps in `tests/fixtures/intent-probe`, which asks, and
 `tests/fixtures/intent-provider`, which answers), and at a phone's width the Wallets screen and its
 sheets fit (`narrow-width.mjs`). `nix flake check` checks that the backend takes deliveries and

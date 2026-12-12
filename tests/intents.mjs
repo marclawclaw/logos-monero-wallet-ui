@@ -1,4 +1,4 @@
-// intents_module delivers this app's four intents to its backend, monero_wallet_ui_backend. The
+// intents_module delivers this app's six intents to its backend, monero_wallet_ui_backend. The
 // fixture app monero_intent_probe (tests/fixtures/intent-probe) asks for each from its own
 // backend; the chooser offers the Monero wallet, it is picked, and the probe reads the answer.
 // The other way round, the backend asks for the two intents the app uses, and the fixture app
@@ -162,6 +162,32 @@ test("intents: monero.wallet.review_send with no wallet open is refused, and the
   if (outcome !== "error: failed") throw new Error(`the probe got ${outcome}`);
   if (!sessionLog().includes(`${APP}: answered failed: no wallet open`))
     throw new Error("the backend did not log why it refused");
+});
+
+// Well typed, so intents_module delivers it: only the backend's own check refuses a txid that isn't one.
+test("intents: monero.wallet.tx_key for a txid that isn't one is refused by the backend", async (app) => {
+  await ask(app, "monero.wallet.tx_key", { txid: "not-a-txid" });
+  const outcome = await answer(app, "monero.wallet.tx_key");
+  if (outcome !== "error: bad_request") throw new Error(`the probe got ${outcome}`);
+  if (!/monero\.wallet\.tx_key for monero_intent_probe\S* is a bad request/.test(sessionLog()))
+    throw new Error("the backend did not say it refused the request");
+  if (await wallet(app, "root.shareRequest") !== "") throw new Error("the refused request waits on screen");
+});
+
+test("intents: monero.wallet.receive_address waits for a wallet, and Decline answers cancelled", async (app) => {
+  await ask(app, "monero.wallet.receive_address", { label: "zXMR redemption 1", fresh: true });
+  await app.waitFor(async () => {
+    const s = JSON.parse(await wallet(app,
+      `JSON.stringify({ kind: root.backendShare.kind, label: root.backendShare.label, fresh: root.backendShare.fresh })`));
+    if (s.kind !== "address" || s.label !== "zXMR redemption 1" || s.fresh !== true) throw new Error(JSON.stringify(s));
+  }, { timeout: 20000, interval: 250, description: "the backend to hold the request" });
+  if (await evalOn(app, "shareWaitsNotice", "visible") !== true) throw new Error("the Wallets screen doesn't say it waits");
+  if (await probe(app, "backend.outcome") !== "waiting") throw new Error("answered before the person decided");
+  await showApp(app, APP);
+  await press(app, "shareWaitsDecline");
+  const outcome = await answer(app, "monero.wallet.receive_address");
+  if (outcome !== "error: cancelled") throw new Error(`the probe got ${outcome}`);
+  if (await wallet(app, "root.shareRequest") !== "") throw new Error("still on screen");
 });
 
 // The provider's chooser, picked, for an ask from this app's backend.

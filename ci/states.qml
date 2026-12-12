@@ -132,6 +132,26 @@ Item {
             if (request === unlockRequest) { unlockWallet = ""; unlockRequest = "" }
         }
         function takeSendFill() { note("takeSendFill", []); sendFillJson = "" }
+        // A request to share (monero.wallet.receive_address, monero.wallet.tx_key), as the backend holds
+        // it. Sharing answers it, and it goes, unless `shareReply` says why not.
+        property string shareJson: ""
+        signal shareRequested(string request)
+        signal shareExpired(string request)
+        property string shareReply: ""
+        function shareAddress(request, index) {
+            note("shareAddress", [request, index])
+            if (shareReply === "") shareJson = ""
+            return shareReply
+        }
+        function shareTxKey(request, password) {
+            note("shareTxKey", [request, password])
+            if (shareReply === "") shareJson = ""
+            return shareReply
+        }
+        function dismissShare(request) {
+            note("dismissShare", [request])
+            if (request === JSON.parse(shareJson || "{}").request) shareJson = ""
+        }
         // The backend's asks to other apps, as the tests answer them.
         property string nodeAskJson: "{}"
         property string torAskJson: "{}"
@@ -209,6 +229,12 @@ Item {
         fake.sendStatusJson = JSON.stringify(o)
     }
     readonly property string payTo: "5" + "A".repeat(94)
+    function shareAsk(o) {
+        var r = { request: "r1", kind: "address", requester: "zxmr_backend", wallet: "", label: "", fresh: false, txid: "" }
+        for (var k in o) r[k] = o[k]
+        fake.shareJson = JSON.stringify(r)
+        fake.shareRequested(r.request)
+    }
 
     readonly property string onion: "http://abcdefghijklmnopqrstuvwxyz234567abcdefghijklmnopqrstuv.onion:18081"
     readonly property var steps: [
@@ -1025,6 +1051,115 @@ Item {
             fake.recordedRequester = "muster"
             fake.statusJson = JSON.stringify({ state: "no_wallet", activeNetwork: "stagenet" })
         },
+        // ---- monero.wallet.review_send with exactAmount: the sheet says so; a split preview says that ----
+        function (v) {
+            walletOpen()
+        },
+        function (v) {
+            fake.reviewSend("s3", "muster")
+            fake.reviewJson = JSON.stringify({ requestId: "s3", requester: "muster", exactAmount: "0.25" })
+            fake.reviewRequested()
+        },
+        function (v) {
+            expect("an exact review says it is one transaction for exactly that", [shown("reviewExactLine"), prop("reviewExactLine", "text")],
+                   [true, "One transaction for exactly 0.25 XMR, as muster asks. The fee comes on top."])
+            expect("...one transaction says nothing of transactions", shown("previewTxCount"), false)
+            click("sendDismissButton")
+            fake.reviewJson = ""
+            fake.sendRequestId = "s4"
+            fake.sendStatusJson = JSON.stringify({ state: "previewed", preview: { destination: "5BBB", amountXmr: "0.25", feeXmr: "0.0002",
+                                                                                  totalXmr: "0.2502", txCount: 2 } })
+        },
+        function (v) {
+            expect("a send split in two says so", [shown("previewTxCount"), prop("previewTxCount", "text"), shown("reviewExactLine")],
+                   [true, "It goes out as 2 transactions.", false])
+            fake.dismissSend()
+        },
+        // ---- monero.wallet.receive_address: the share sheet, as the backend holds the request ----
+        function (v) {
+            fake.receiveJson = JSON.stringify({ address: scene.payTo, subaddresses: [{ index: 0, address: scene.payTo },
+                { index: 2, address: "8" + "C".repeat(94), label: "Alice, for the rent" }] })
+            scene.shareAsk({ request: "r1", label: "zXMR redemption 4" })
+        },
+        function (v) {
+            expect("an address asked for: the share sheet", [prop("shareSheet", "opened"), prop("shareSheet", "title")], [true, "Share an address"])
+            expect("...saying who asks, and for what", [prop("shareAskedLine", "text"), prop("shareLabelLine", "text"), prop("shareWalletLine", "text")],
+                   ["zxmr_backend asks for an address to be paid to.", "For: zXMR redemption 4", "From w · stagenet"])
+            expect("...a new address first, then the wallet's", [prop("sharePick_-1", "checked"), prop("sharePick_0", "checked"), prop("sharePick_2", "checked")],
+                   [true, false, false])
+            expect("...no password asked", shown("sharePasswordField"), false)
+            click("sharePick_2")
+        },
+        function (v) {
+            expect("picking an address checks it", [v.sharePick, prop("sharePick_2", "checked"), prop("sharePick_-1", "checked")], [2, true, false])
+            click("shareButton")
+        },
+        function (v) {},
+        function (v) {
+            expect("Share hands the backend the address picked", fake.last("shareAddress"), ["shareAddress", "r1", 2])
+            expect("...answered: the sheet goes, declining nothing", [prop("shareSheet", "visible"), fake.count("dismissShare")], [false, 0])
+            scene.shareAsk({ request: "r2", fresh: true })
+        },
+        function (v) {
+            expect("a new address asked for: no other choice", [prop("sharePick_-1", "checked"), shown("sharePick_0") === true], [true, false])
+            click("shareDeclineButton")
+        },
+        function (v) {},
+        function (v) {
+            expect("Decline answers it", [fake.last("dismissShare"), prop("shareSheet", "visible")], [["dismissShare", "r2"], false])
+            fake.historyJson = JSON.stringify({ rows: [{ direction: "out", amount: "250000000000", amountXmr: "0.250000000000", feeXmr: "0.00003",
+                                                         timestamp: 1764720000, confirmations: 3, txid: "ab".repeat(32) }] })
+            scene.shareAsk({ request: "r3", kind: "txKey", txid: "ab".repeat(32) })
+        },
+        // ---- monero.wallet.tx_key ----
+        function (v) {
+            expect("a transaction key asked for: the share sheet", [prop("shareSheet", "opened"), prop("shareSheet", "title")], [true, "Share a transaction key"])
+            expect("...naming the payment, as Activity has it", [prop("shareTxid", "text"), prop("shareTxSummary", "text").indexOf("You sent 0.25 XMR · ") === 0],
+                   ["Transaction " + "ab".repeat(32), true])
+            expect("...what the key gives away, and the password", [shown("shareTxKeyWarning"), shown("sharePasswordField"), shown("sharePick_-1") === true],
+                   [true, true, false])
+            fake.shareReply = "wrong password"
+            setText("sharePasswordField", "nope")
+            click("shareButton")
+        },
+        function (v) {},
+        function (v) {
+            expect("a wrong password: the sheet stays and says so, the field emptied",
+                   [prop("shareSheet", "opened"), prop("shareError", "text"), prop("sharePasswordField", "text"), fake.last("shareTxKey")],
+                   [true, "Wrong password. Try again.", "", ["shareTxKey", "r3", "nope"]])
+            fake.shareReply = ""
+            setText("sharePasswordField", "right")
+            click("shareButton")
+        },
+        function (v) {},
+        function (v) {
+            expect("the right one: shared, and the sheet goes", [fake.last("shareTxKey"), prop("shareSheet", "visible"), fake.count("dismissShare")],
+                   [["shareTxKey", "r3", "right"], false, 1])
+            scene.shareAsk({ request: "r4", wallet: "savings" })
+        },
+        // ---- asked of a wallet that isn't the one open ----
+        function (v) {
+            expect("another wallet named: said, with Close in place of Share",
+                   [shown("shareOtherWalletLine"), shown("shareButton"), shown("shareCloseWalletButton"), shown("shareChoices") === true],
+                   [true, false, true, false])
+            fake.statusJson = JSON.stringify({ state: "no_wallet", activeNetwork: "stagenet" })
+        },
+        function (v) {},
+        function (v) {
+            expect("its wallet closed: the sheet goes, declining nothing, and the named wallet's open sheet comes up",
+                   [prop("shareSheet", "visible"), fake.count("dismissShare"), prop("openWalletSheet", "opened"), prop("openWalletName", "text")],
+                   [false, 1, true, "savings"])
+            find(v, "openWalletSheet", 0).close()
+        },
+        function (v) {
+            expect("...the Wallets screen says it waits", [shown("shareWaitsNotice"), shown("shareWaitsOpen"), prop("shareWaitsNotice", "title")],
+                   [true, true, "An address was asked for"])
+            click("shareWaitsDecline")
+        },
+        function (v) {
+            expect("...and Decline there answers it", [fake.last("dismissShare"), shown("shareWaitsNotice")], [["dismissShare", "r4"], false])
+            fake.historyJson = ""; fake.receiveJson = ""
+        },
         // ---- the same intents through intents_module: the backend answers, the view shows ----
         function (v) {
             fake.unlockWallet = "asked-for"; fake.unlockRequest = "d1"
@@ -1203,7 +1338,9 @@ Item {
         function (v) { scene.narrowCheck("Settings"); find(v, "passwordSheet", 0).open() },
         function (v) { scene.sheetCheck("passwordSheet", true); find(v, "secretsSheet", 0).open() },
         function (v) { v.secretKind = "mnemonic seed"; v.shownSecret = "word ".repeat(25).trim() },
-        function (v) { scene.sheetCheck("secretsSheet", true) },
+        function (v) { scene.sheetCheck("secretsSheet", true); scene.shareAsk({ request: "p1", label: "zXMR redemption 4" }) },
+        function (v) { scene.sheetCheck("shareSheet", true); scene.shareAsk({ request: "p2", kind: "txKey", txid: "1a".repeat(32) }) },
+        function (v) { scene.sheetCheck("shareSheet", true); fake.shareJson = "" },
         // ---- a desktop's width again: dialogs in place, the menu a dropdown ----
         function (v) { scene.width = 1280 },
         function (v) {},

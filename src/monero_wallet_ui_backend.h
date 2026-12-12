@@ -64,6 +64,9 @@ public:
     // Intents delivered through intents_module.
     void dismissUnlock(QString request) override;
     void takeSendFill() override;
+    QString shareAddress(QString request, int index) override;
+    QString shareTxKey(QString request, QString password) override;
+    void dismissShare(QString request) override;
     /// intents_module's delivery, through the generated glue, which takes it from intents_module
     /// only. The hand-offs are answered on arrival; monero.wallet.unlock once an open settles, other
     /// than on a wrong password; monero.wallet.review_send once the send settles. Each is answered
@@ -109,6 +112,17 @@ private:
     void takeSend(const QString &dispatch, const QJsonObject &params, const QString &requester);
     void takeReview(const QString &dispatch, const QJsonObject &params, const QString &requester);
     void answerReview();
+    // monero.wallet.review_send with exactAmount: why the preview isn't one transaction paying exactly
+    // that, "" when it is. A send that isn't comes off the sheet, cancelled, and the review fails.
+    QString inexact(const QJsonObject &preview) const;
+    void refuseInexact(const QString &id, const QString &why);
+    // monero.wallet.receive_address and monero.wallet.tx_key: one request to share at a time, held
+    // for the person (shareJson) until they share or decline, or intents_module gives up on it.
+    enum ShareKind { AddressShare, TxKeyShare };
+    void takeShare(ShareKind kind, const QString &dispatch, const QJsonObject &params, const QString &requester);
+    // Answers the share on screen and takes it off.
+    void answerShare(bool ok, const QJsonObject &data, const QString &error);
+    void clearShare();
     void sendForgotten(const QString &error);
     // The delivery's answer. It stays held (m_held) until the answer's call has answered.
     void respondIntent(const QString &intent, const QString &dispatch, bool ok, const QString &dataJson,
@@ -175,6 +189,16 @@ private:
     QTimer m_unlockExpiry;
     // The monero.wallet.review_send delivery waiting for an answer.
     QString m_reviewDispatch;
+    // Its exactAmount, in atomic units and as given; "" when it asked for none.
+    QString m_reviewExact, m_reviewExactXmr;
+    // The share request on screen: its delivery ("" when none waits), what it asks for, and the timer
+    // that drops it at intents_module's deadline.
+    struct Share {
+        QString dispatch, requester, wallet, label, txid;
+        ShareKind kind = AddressShare;
+        bool fresh = false;
+    } m_share;
+    QTimer m_shareExpiry;
     // aboutToUnload ran: nothing new starts, and a delivery is answered cancelled. Once the unload is
     // done (unloadFinished() called once, or Synchronous returned), a delivery is refused.
     bool m_unloading = false;
