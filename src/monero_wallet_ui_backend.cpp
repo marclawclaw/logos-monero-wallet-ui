@@ -12,6 +12,7 @@
 
 #include "logos_sdk.h"
 #include "qrcodegen.hpp"
+#include "backend_ahead.h"
 
 namespace {
 QJsonObject parse(const QString &s) { return QJsonDocument::fromJson(s.toUtf8()).object(); }
@@ -36,6 +37,10 @@ const QString kUnlock = QStringLiteral("monero.wallet.unlock");
 const QString kManage = QStringLiteral("monero.accounts.manage");
 const QString kSend = QStringLiteral("monero.wallet.send");
 const QString kReview = QStringLiteral("monero.wallet.review_send");
+const QString kReceive = QStringLiteral("monero.wallet.receive_address");
+const QString kTxKey = QStringLiteral("monero.wallet.tx_key");
+// The typed client of the monero_wallet_backend this app is built against.
+using WalletBackendClient = std::decay_t<decltype(std::declval<LogosModules &>().monero_wallet_backend)>;
 // An answer whose call failed is sent this many times in all, the wait between growing by this.
 constexpr int kAnswerTries = 3;
 constexpr int kAnswerRetryMs = 2000;
@@ -50,6 +55,28 @@ bool wrongPassword(const QString &error) {
     static const QRegularExpression re(QStringLiteral("invalid password|wrong password"),
                                        QRegularExpression::CaseInsensitiveOption);
     return re.match(error).hasMatch();
+}
+// The Send form's rule for an amount in XMR (at most 12 places), and more than zero.
+bool xmrAmount(const QString &amt) {
+    static const QRegularExpression amount(QStringLiteral("^[0-9]*\\.?[0-9]{1,12}$"));
+    static const QRegularExpression nonZero(QStringLiteral("[1-9]"));
+    return amount.match(amt).hasMatch() && nonZero.match(amt).hasMatch();
+}
+// An amount in atomic units, as a decimal string with no leading zeros.
+QString atomicNumber(QString a) {
+    while (a.size() > 1 && a.startsWith(QLatin1Char('0'))) a.remove(0, 1);
+    return a;
+}
+// An amount xmrAmount() accepts, in atomic units (1 XMR = 1e12), exactly: no floating point.
+QString atomicOf(const QString &xmr) {
+    const int dot = xmr.indexOf(QLatin1Char('.'));
+    const QString whole = dot < 0 ? xmr : xmr.left(dot);
+    const QString frac = dot < 0 ? QString() : xmr.mid(dot + 1);
+    return atomicNumber(whole + frac.leftJustified(12, QLatin1Char('0')));
+}
+// The engine's refusals a person can retry on the same sheet: a mistyped password, a wallet busy building.
+bool retryable(const QString &error) {
+    return wrongPassword(error) || error.contains(QStringLiteral("busy"), Qt::CaseInsensitive);
 }
 }
 
@@ -104,6 +131,17 @@ void MoneroWalletUiBackend::onContextReady() {
         for (const std::string &d : dropped) released(QString::fromStdString(d));
     });
     QObject::connect(&m_sendPoll, &QTimer::timeout, [this] { pollSend(); });
+    // intents_module has given up on the share request on screen: nobody waits for its answer any more.
+    m_shareExpiry.setSingleShot(true);
+    QObject::connect(&m_shareExpiry, &QTimer::timeout, [this] {
+        const QString dispatch = m_share.dispatch;
+        if (dispatch.isEmpty()) return;
+        qInfo().noquote() << "monero_wallet_ui:" << (m_share.kind == AddressShare ? kReceive : kTxKey)
+                          << "dropped: intents_module gave up on it";
+        emit shareExpired(dispatch);
+        clearShare();
+        released(dispatch);
+    });
     // Subscribe first, then reconcile; never call out synchronously from an event callback
     // (it runs on the IPC read stack and would block the thread delivering its own reply).
     auto &b = modules().monero_wallet_backend;
@@ -594,8 +632,14 @@ void MoneroWalletUiBackend::pollSend() {
     if (r.trimmed().isEmpty()) return;
     const QJsonObject o = parse(r);
     if (!o.value("ok").toBool()) { sendForgotten(o.value("error").toString()); return; }
-    setSendStatusJson(stripOk(r));
     const QString state = o.value("state").toString();
+    // A handed-over send that had to be exact is checked before the sheet shows its preview.
+    if (state == QLatin1String("previewed") && !m_reviewDispatch.isEmpty() && !m_reviewExact.isEmpty()
+        && parse(reviewJson()).value("requestId").toString() == id) {
+        const QString why = inexact(o.value("preview").toObject());
+        if (!why.isEmpty()) { refuseInexact(id, why); return; }
+    }
+    setSendStatusJson(stripOk(r));
     if (state == "failed" || state == "unknown") setSendError(explainSendError(o.value("error").toString()));
     // Before the reads below: Done, pressed in the event loop they spin, takes the send off the
     // screen, and it would then be answered cancelled, a payment that went out too.
@@ -695,6 +739,17 @@ QString MoneroWalletUiBackend::reviewSend(QString requestId, QString handedOverB
     if (state != "preparing" && state != "previewed") return QStringLiteral("unknown request");
     const QString requester = o.value("requester").toString();
     if (!requester.isEmpty() && requester != handedOverBy) return QStringLiteral("not your request");
+    // Asked to be exact (takeReview), and already previewed as something else: never shown, and cancelled
+    // here, as nobody may confirm it.
+    if (state == QLatin1String("previewed")) {
+        const QString why = inexact(o.value("preview").toObject());
+        if (!why.isEmpty()) {
+            const QJsonObject c = parse(modules().monero_wallet_backend.cancel_send(requestId));
+            if (!c.value("ok").toBool())
+                qWarning().noquote() << "monero_wallet_ui: the inexact send was not cancelled:" << c.value("error").toString();
+            return why;
+        }
+    }
     setSendError({});
     m_confirmed.clear();
     setSendRequestId(requestId);
@@ -748,6 +803,10 @@ QString MoneroWalletUiBackend::deliver(const QString &dispatch, const QString &i
         take = [this, dispatch, params, requester] { takeSend(dispatch, params, requester); };
     } else if (intent == kReview) {
         take = [this, dispatch, params, requester] { takeReview(dispatch, params, requester); };
+    } else if (intent == kReceive) {
+        take = [this, dispatch, params, requester] { takeShare(AddressShare, dispatch, params, requester); };
+    } else if (intent == kTxKey) {
+        take = [this, dispatch, params, requester] { takeShare(TxKeyShare, dispatch, params, requester); };
     } else {
         return QStringLiteral("{\"ok\":false}");
     }
@@ -874,6 +933,16 @@ void MoneroWalletUiBackend::takeSendFill() { setSendFillJson({}); }
 void MoneroWalletUiBackend::takeReview(const QString &dispatch, const QJsonObject &params, const QString &requester) {
     const QString id = params.value("requestId").isString() ? params.value("requestId").toString().trimmed() : QString();
     if (id.isEmpty()) { respondIntent(kReview, dispatch, false, {}, QStringLiteral("bad_request")); return; }
+    // exactAmount: one transaction paying exactly this many XMR to the send's address, the fee on top.
+    QString exact;
+    if (params.contains("exactAmount")) {
+        exact = params.value("exactAmount").isString() ? params.value("exactAmount").toString().trimmed() : QString();
+        if (!xmrAmount(exact)) {
+            qInfo().noquote() << "monero_wallet_ui: monero.wallet.review_send for" << requester << "is a bad request: exactAmount";
+            respondIntent(kReview, dispatch, false, {}, QStringLiteral("bad_request"));
+            return;
+        }
+    }
     loadStatus();
     if (m_unloading) { respondIntent(kReview, dispatch, false, {}, QStringLiteral("cancelled")); return; }
     const QString state = parse(statusJson()).value("state").toString();
@@ -885,15 +954,21 @@ void MoneroWalletUiBackend::takeReview(const QString &dispatch, const QJsonObjec
         respondIntent(kReview, dispatch, false, {}, QStringLiteral("busy"));
         return;
     }
+    m_reviewExact = exact.isEmpty() ? QString() : atomicOf(exact);
+    m_reviewExactXmr = exact;
     const QString refusal = reviewSend(id, requester);
-    if (m_unloading) { respondIntent(kReview, dispatch, false, {}, QStringLiteral("cancelled")); return; }
+    if (m_unloading) { m_reviewExact.clear(); respondIntent(kReview, dispatch, false, {}, QStringLiteral("cancelled")); return; }
     if (!refusal.isEmpty()) {
+        m_reviewExact.clear();
+        m_reviewExactXmr.clear();
         qInfo().noquote() << "monero_wallet_ui: monero.wallet.review_send for" << requester << "refused:" << refusal;
         respondIntent(kReview, dispatch, false, {}, refusal);
         return;
     }
     m_reviewDispatch = dispatch;
-    setReviewJson(compact(QJsonObject{{"requestId", id}, {"requester", requester}}));
+    QJsonObject review{{"requestId", id}, {"requester", requester}};
+    if (!exact.isEmpty()) review.insert("exactAmount", exact);
+    setReviewJson(compact(review));
     qInfo().noquote() << "monero_wallet_ui: monero.wallet.review_send for" << requester << "is on screen";
     emit reviewRequested();
     answerReview();   // it may have settled already
@@ -914,6 +989,8 @@ void MoneroWalletUiBackend::answerReview() {
         return;
     const QString dispatch = m_reviewDispatch;
     m_reviewDispatch.clear();
+    m_reviewExact.clear();
+    m_reviewExactXmr.clear();
     qInfo().noquote() << "monero_wallet_ui: monero.wallet.review_send answered" << st;
     if (st == QLatin1String("sent"))
         respondIntent(kReview, dispatch, true, compact(QJsonObject{{"requestId", id}, {"txids", send.value("txids").toString()}}), {});
@@ -924,6 +1001,206 @@ void MoneroWalletUiBackend::answerReview() {
         respondIntent(kReview, dispatch, false, {}, e.isEmpty() ? QStringLiteral("failed") : e);
     } else
         respondIntent(kReview, dispatch, false, {}, st);
+}
+
+// ---- sharing: monero.wallet.receive_address and monero.wallet.tx_key ------------------------------
+// Each hands another module something of the open wallet's, once the person agreed on the share sheet:
+// an address, or the key of a transaction it sent. One waits at a time. With no wallet open, or another
+// than the one named, it waits for the person to open it; intents_module gives up on it after 10 minutes.
+
+void MoneroWalletUiBackend::takeShare(ShareKind kind, const QString &dispatch, const QJsonObject &params,
+                                      const QString &requester) {
+    const QString intent = kind == AddressShare ? kReceive : kTxKey;
+    auto refuse = [&](const char *why) {
+        qInfo().noquote() << "monero_wallet_ui:" << intent << "for" << requester << "is a bad request:" << why;
+        respondIntent(intent, dispatch, false, {}, QStringLiteral("bad_request"));
+    };
+    static const QRegularExpression control(QStringLiteral("\\p{Cc}"), QRegularExpression::UseUnicodePropertiesOption);
+    static const QRegularExpression txidHex(QStringLiteral("^[0-9a-fA-F]{64}$"));
+    Share share;
+    share.kind = kind;
+    share.dispatch = dispatch;
+    share.requester = requester;
+    // Every one optional but the txid; "" names no wallet, as one left out.
+    if (params.contains("wallet")) {
+        if (!params.value("wallet").isString()) return refuse("wallet is not a string");
+        share.wallet = params.value("wallet").toString().trimmed();
+        if (share.wallet.size() > 256 || share.wallet.contains(control)) return refuse("wallet");
+    }
+    if (kind == AddressShare) {
+        if (params.contains("label")) {
+            if (!params.value("label").isString()) return refuse("label is not a string");
+            share.label = params.value("label").toString().trimmed();
+            if (share.label.size() > 64 || share.label.contains(control)) return refuse("label");
+        }
+        if (params.contains("fresh")) {
+            if (!params.value("fresh").isBool()) return refuse("fresh is not a bool");
+            share.fresh = params.value("fresh").toBool();
+        }
+    } else {
+        share.txid = params.value("txid").isString() ? params.value("txid").toString().trimmed().toLower() : QString();
+        if (!txidHex.match(share.txid).hasMatch()) return refuse("txid is not 64 hex characters");
+        if constexpr (!canRevealTxKey<WalletBackendClient>) {
+            respondIntent(intent, dispatch, false, {}, QStringLiteral("this wallet's backend cannot reveal transaction keys"));
+            return;
+        }
+    }
+    if (!m_share.dispatch.isEmpty()) {
+        qInfo().noquote() << "monero_wallet_ui:" << intent << "for" << requester << "refused: another request to share waits";
+        respondIntent(intent, dispatch, false, {}, QStringLiteral("busy"));
+        return;
+    }
+    m_share = share;
+    setShareJson(compact(QJsonObject{{"request", dispatch}, {"kind", kind == AddressShare ? "address" : "txKey"},
+                                     {"requester", requester}, {"wallet", share.wallet}, {"label", share.label},
+                                     {"fresh", share.fresh}, {"txid", share.txid}}));
+    m_shareExpiry.start(int(UnlockBook::kBrokerDeadlineMs));
+    qInfo().noquote() << "monero_wallet_ui:" << intent << "for" << requester << "is on screen";
+    emit shareRequested(dispatch);
+}
+
+QString MoneroWalletUiBackend::shareAddress(QString request, int index) {
+    if (closing("sharing an address")) return QStringLiteral("the app is closing");
+    const QString gone = QStringLiteral("this request is no longer waiting");
+    if (request.isEmpty() || request != m_share.dispatch || m_share.kind != AddressShare) return gone;
+    if (m_share.fresh && index >= 0) return QStringLiteral("a new address was asked for");
+    loadStatus();
+    if (m_unloading) return QStringLiteral("the app is closing");
+    if (request != m_share.dispatch) return gone;
+    const QJsonObject st = parse(statusJson());
+    const QString state = st.value("state").toString();
+    if (state != QLatin1String("ready") && state != QLatin1String("syncing")) return QStringLiteral("no wallet is open");
+    const QString wallet = st.value("wallet").toString();
+    if (!m_share.wallet.isEmpty() && wallet != m_share.wallet) return QStringLiteral("another wallet is open");
+    QString address, label;
+    int at = index;
+    if (index < 0) {
+        const QString r = modules().monero_wallet_backend.create_subaddress(0, m_share.label);
+        if (m_unloading) return QStringLiteral("the app is closing");
+        const QJsonObject o = parse(r);
+        if (!o.value("ok").toBool()) {
+            const QString e = o.value("error").toString();
+            return e.isEmpty() ? QStringLiteral("the wallet backend did not answer") : e;
+        }
+        address = o.value("address").toString();
+        at = o.value("index").toInt(-1);
+        label = m_share.label;
+        loadReceive();  // the new address in Receive's list
+    } else {
+        const QJsonObject rc = parse(modules().monero_wallet_backend.receive_info(0));
+        if (m_unloading) return QStringLiteral("the app is closing");
+        if (!rc.value("ok").toBool()) return QStringLiteral("the wallet backend did not answer");
+        for (const QJsonValue &v : rc.value("subaddresses").toArray()) {
+            const QJsonObject a = v.toObject();
+            if (a.value("index").toInt(-1) == index) { address = a.value("address").toString(); label = a.value("label").toString(); }
+        }
+        if (address.isEmpty() && index == 0) address = rc.value("address").toString();
+        if (address.isEmpty()) return QStringLiteral("this wallet has no such address");
+    }
+    if (request != m_share.dispatch) return gone;
+    if (address.isEmpty() || at < 0) return QStringLiteral("the wallet backend gave no address");
+    qInfo().noquote() << "monero_wallet_ui: monero.wallet.receive_address answered with address" << at << "of account 0";
+    answerShare(true, QJsonObject{{"address", address}, {"wallet", wallet}, {"network", st.value("network").toString()},
+                                  {"accountIndex", 0}, {"addressIndex", at}, {"label", label}}, {});
+    return {};
+}
+
+// The password goes to monero_wallet_backend, which hands it to the engine to check; it is kept
+// nowhere, and the key only goes into the answer.
+QString MoneroWalletUiBackend::shareTxKey(QString request, QString password) {
+    if (closing("sharing a transaction key")) return QStringLiteral("the app is closing");
+    const QString gone = QStringLiteral("this request is no longer waiting");
+    if (request.isEmpty() || request != m_share.dispatch || m_share.kind != TxKeyShare) return gone;
+    loadStatus();
+    if (m_unloading) return QStringLiteral("the app is closing");
+    if (request != m_share.dispatch) return gone;
+    const QJsonObject st = parse(statusJson());
+    const QString state = st.value("state").toString();
+    if (state != QLatin1String("ready") && state != QLatin1String("syncing")) return QStringLiteral("no wallet is open");
+    const QString wallet = st.value("wallet").toString();
+    if (!m_share.wallet.isEmpty() && wallet != m_share.wallet) return QStringLiteral("another wallet is open");
+    const QString txid = m_share.txid;
+    const QString r = revealTxKey(modules().monero_wallet_backend, password, txid);
+    if (m_unloading) return QStringLiteral("the app is closing");
+    if (request != m_share.dispatch) return gone;
+    if (r.trimmed().isEmpty()) return QStringLiteral("the wallet backend did not answer");
+    const QJsonObject o = parse(r);
+    if (!o.value("ok").toBool()) {
+        QString e = o.value("error").toString();
+        if (e.isEmpty()) e = QStringLiteral("the wallet backend refused the request");
+        if (retryable(e)) return e;
+        qInfo().noquote() << "monero_wallet_ui: monero.wallet.tx_key refused:" << e;
+        say(QStringLiteral("transaction key: ") + e);  // the sheet goes with the request
+        answerShare(false, {}, e);
+        return e;
+    }
+    // The main key, then one per output for a transaction that paid a subaddress: 32 bytes each.
+    static const QRegularExpression keys(QStringLiteral("^([0-9a-fA-F]{64})+$"));
+    const QString key = o.value("txKey").toString();
+    if (!keys.match(key).hasMatch()) {
+        answerShare(false, {}, QStringLiteral("the wallet backend gave no transaction key"));
+        return QStringLiteral("the wallet backend gave no transaction key");
+    }
+    qInfo().noquote() << "monero_wallet_ui: monero.wallet.tx_key answered for" << txid;
+    answerShare(true, QJsonObject{{"txid", txid}, {"txKey", key.toLower()}, {"wallet", wallet}}, {});
+    return {};
+}
+
+void MoneroWalletUiBackend::dismissShare(QString request) {
+    if (request.isEmpty() || request != m_share.dispatch) return;
+    qInfo().noquote() << "monero_wallet_ui:" << (m_share.kind == AddressShare ? kReceive : kTxKey) << "declined";
+    answerShare(false, {}, QStringLiteral("cancelled"));
+}
+
+void MoneroWalletUiBackend::answerShare(bool ok, const QJsonObject &data, const QString &error) {
+    const QString dispatch = m_share.dispatch;
+    const QString intent = m_share.kind == AddressShare ? kReceive : kTxKey;
+    if (dispatch.isEmpty()) return;
+    clearShare();
+    respondIntent(intent, dispatch, ok, ok ? compact(data) : QString(), error);
+}
+
+void MoneroWalletUiBackend::clearShare() {
+    m_share = Share();
+    m_shareExpiry.stop();
+    setShareJson({});
+}
+
+// Why a preview isn't what an exact review asked for: one transaction, paying exactly m_reviewExact to
+// the send's address (the fee comes on top, as it always does here). "" when it is, or none was asked.
+// monero_wallet_backend builds with wallet2's create_transactions_2, which splits a payment it can't
+// fit in one transaction; the amount itself it never changes, but the check doesn't rely on that.
+QString MoneroWalletUiBackend::inexact(const QJsonObject &preview) const {
+    if (m_reviewExact.isEmpty()) return {};
+    const int txCount = preview.value("txCount").toInt(1);
+    if (txCount != 1)
+        return QStringLiteral("it needs %1 transactions, and one paying exactly %2 XMR was asked for").arg(txCount).arg(m_reviewExactXmr);
+    const QString amount = atomicNumber(preview.value("amount").toString());
+    if (amount != m_reviewExact) {
+        const QString pays = preview.value("amountXmr").toString();
+        return QStringLiteral("it pays %1 XMR, not exactly the %2 XMR asked for").arg(pays.isEmpty() ? amount + QStringLiteral(" atomic units") : pays, m_reviewExactXmr);
+    }
+    return {};
+}
+
+// An exact review whose preview turned out otherwise: off the sheet before the person could confirm it,
+// answered failed, and cancelled at monero_wallet_backend, as nobody may confirm it.
+void MoneroWalletUiBackend::refuseInexact(const QString &id, const QString &why) {
+    m_sendPoll.stop();
+    const QString dispatch = m_reviewDispatch;
+    const QString requester = parse(reviewJson()).value("requester").toString();
+    m_reviewDispatch.clear();
+    m_reviewExact.clear();
+    m_reviewExactXmr.clear();
+    setSendRequestId({});
+    setSendStatusJson(QStringLiteral("{}"));
+    setReviewJson({});
+    setSendError(QStringLiteral("A payment %1 prepared was not shown: %2.").arg(requester.isEmpty() ? QStringLiteral("another app") : requester, why));
+    qInfo().noquote() << "monero_wallet_ui: monero.wallet.review_send refused:" << why;
+    respondIntent(kReview, dispatch, false, {}, why);
+    const QJsonObject c = parse(modules().monero_wallet_backend.cancel_send(id));
+    if (!c.value("ok").toBool())
+        qWarning().noquote() << "monero_wallet_ui: the inexact send was not cancelled:" << c.value("error").toString();
 }
 
 // intents_module passes a provider's cancelled, bad_request and failed on, and turns any other
@@ -1114,6 +1391,12 @@ LogosShutdown MoneroWalletUiBackend::aboutToUnload() {
     }
     setUnlockRequest({});
     setUnlockWallet({});
+    // A share on screen was never agreed to.
+    if (!m_share.dispatch.isEmpty()) {
+        qInfo().noquote() << "monero_wallet_ui:" << (m_share.kind == AddressShare ? kReceive : kTxKey) << "answered cancelled as the app closes";
+        answerShare(false, {}, QStringLiteral("cancelled"));
+    }
+    m_shareExpiry.stop();
     const QString id = sendRequestId();
     const QString state = parse(sendStatusJson()).value("state").toString();
     const bool undecided = !id.isEmpty() && m_confirmed != id

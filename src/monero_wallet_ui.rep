@@ -126,7 +126,7 @@ class MoneroWalletUi
     SLOT(QString formatXmr(QString atomic))
 
     // ---- intents delivered through intents_module ----
-    // deliver() answers this app's four intents for modules that ask through intents_module; the
+    // deliver() answers this app's six intents for modules that ask through intents_module; the
     // view answers none itself.
     // monero.wallet.unlock waiting for the person: the wallet's name, "" when none waits.
     // Answered once an open settles, or cancelled by dismissUnlock(). An open that fails on a wrong
@@ -138,17 +138,36 @@ class MoneroWalletUi
     // fills the Send tab from it and takes it with takeSendFill().
     PROP(QString sendFillJson="" READONLY)
     // The send on the sheet another module handed over (monero.wallet.review_send):
-    // { requestId, requester }, "" when it is not one. Answered once the send settles.
+    // { requestId, requester, exactAmount? }, "" when it is not one. Answered once the send settles.
+    // exactAmount (XMR): the requester asked for one transaction paying exactly that.
     PROP(QString reviewJson="" READONLY)
+    // What another module asked this wallet to share (monero.wallet.receive_address,
+    // monero.wallet.tx_key), waiting for the person: { request, kind: "address"|"txKey", requester,
+    // wallet, label, fresh, txid }, "" when none waits. Names what is asked for, never a secret: the
+    // key goes only into the answer. Answered by shareAddress, shareTxKey or dismissShare.
+    PROP(QString shareJson="" READONLY)
     SIGNAL(unlockRequested(QString wallet, QString request))
     // intents_module gave up on the unlock on screen (10 minutes): nobody waits for it any more.
     SIGNAL(unlockExpired(QString request))
     SIGNAL(accountsManageRequested())
     SIGNAL(reviewRequested())
+    SIGNAL(shareRequested(QString request))
+    // intents_module gave up on the share request on screen (10 minutes): nobody waits for it.
+    SIGNAL(shareExpired(QString request))
     // The open sheet showing `request` closed with no open sent: answered cancelled. A request the
     // sheet no longer shows is left waiting.
     SLOT(void dismissUnlock(QString request))
     SLOT(void takeSendFill())
+    // monero.wallet.receive_address: hand over one of the open wallet's addresses in account 0, the
+    // one the person picked: `index` its subaddress index (0 the primary address), or -1 for a new
+    // one, made now with the request's label. "" once answered, else why not (it stays waiting).
+    SLOT(QString shareAddress(QString request, int index))
+    // monero.wallet.tx_key: the person typed the open wallet's password to share the key of the
+    // transaction asked for. "" once answered; a wrong password leaves it waiting, and says so; any
+    // other failure answers it failed, and says why.
+    SLOT(QString shareTxKey(QString request, QString password))
+    // The person declined, or the sheet went away: answered cancelled. Another request is left waiting.
+    SLOT(void dismissShare(QString request))
 
     // ---- asks to other apps, through intents_module ----
     // The newest ask of each kind, as { n, state, error? }. n counts that kind's asks. state:

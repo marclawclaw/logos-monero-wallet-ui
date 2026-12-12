@@ -61,7 +61,50 @@
           "type": "string",
           "required": true,
           "description": "A send the requester itself prepared with monero_wallet_backend.prepare_send (the backend records who did), still preparing or previewed; the person reviews its preview here and decides. Answers ok with {requestId, txids} (txids: the backend's string) once broadcast; cancelled when the person cancels or dismisses it; failed otherwise, which includes a broadcast that may or may not have gone out. So failed is no proof nothing was sent: before preparing the payment again, ask monero_wallet_backend.send_status(requestId), and if it is unknown or no longer known, look for the payment in the wallet's history; never retry on failed alone. Prepare it right before raising this (a preview expires after 120 s), and cancel_send it on any refusal: the backend holds one send in flight."
+        },
+        {
+          "name": "exactAmount",
+          "type": "string",
+          "required": false,
+          "description": "Require ONE transaction paying exactly this many XMR (a decimal with at most 12 places, such as \"0.25\") to the send's address, the fee on top; the review sheet says so. A preview split into several transactions, or paying another amount, is never shown: the wallet cancels it and answers failed."
         }
+      ],
+      "result": [
+        { "name": "requestId", "type": "string", "required": true },
+        { "name": "txids", "type": "string", "required": true }
+      ]
+    },
+    {
+      "intent": "monero.wallet.receive_address",
+      "params": [
+        { "name": "wallet", "type": "string", "required": false,
+          "description": "The backend registry's name for the wallet to be paid into; left out, the open wallet, or the one the person opens" },
+        { "name": "label", "type": "string", "required": false,
+          "description": "What the address is for, at most 64 characters: shown to the person, and a new address's label" },
+        { "name": "fresh", "type": "bool", "required": false,
+          "description": "true: a new subaddress, made for this request. Otherwise the person picks a new one (offered first) or one the wallet has" }
+      ],
+      "result": [
+        { "name": "address", "type": "string", "required": true },
+        { "name": "wallet", "type": "string", "required": true },
+        { "name": "network", "type": "string", "required": true },
+        { "name": "accountIndex", "type": "number", "required": true },
+        { "name": "addressIndex", "type": "number", "required": true },
+        { "name": "label", "type": "string", "required": true }
+      ]
+    },
+    {
+      "intent": "monero.wallet.tx_key",
+      "params": [
+        { "name": "txid", "type": "string", "required": true,
+          "description": "A transaction the wallet sent, 64 hex characters" },
+        { "name": "wallet", "type": "string", "required": false,
+          "description": "The backend registry's name for the wallet that sent it; left out, the open wallet" }
+      ],
+      "result": [
+        { "name": "txid", "type": "string", "required": true },
+        { "name": "txKey", "type": "string", "required": true },
+        { "name": "wallet", "type": "string", "required": true }
       ]
     }
   ],

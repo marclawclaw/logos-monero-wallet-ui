@@ -119,7 +119,7 @@
           installPhase = "touch $out";
         };
 
-      # The four intents through intents_module: the backend module takes deliveries (the glue
+      # The six intents through intents_module: the backend module takes deliveries (the glue
       # refuses them all when the backend class has no deliver()), and its own metadata.json,
       # which intents_module reads, provides them and uses the two it asks for. The view asks
       # for and answers none (ci/no-qml-intents.sh).
@@ -141,12 +141,13 @@
           echo "PASS: the backend module hands deliveries to MoneroWalletUiBackend::deliver()"
           meta=${app}/lib/monero_wallet_ui_backend/metadata.json
           jq -e '[.provides[].intent] | contains(["monero.wallet.unlock", "monero.accounts.manage",
-                                                  "monero.wallet.send", "monero.wallet.review_send"])' "$meta" > /dev/null \
-            || { echo "FAIL: the backend's metadata.json does not provide all four intents"; exit 1; }
+                                                  "monero.wallet.send", "monero.wallet.review_send",
+                                                  "monero.wallet.receive_address", "monero.wallet.tx_key"])' "$meta" > /dev/null \
+            || { echo "FAIL: the backend's metadata.json does not provide all six intents"; exit 1; }
           jq -e '[.provides[] | select(.handoff == true) | .intent] | sort == ["monero.accounts.manage", "monero.wallet.send"]' \
             "$meta" > /dev/null \
             || { echo "FAIL: the hand-offs in the backend's metadata.json are not monero.accounts.manage and monero.wallet.send"; exit 1; }
-          echo "PASS: the backend's metadata.json provides the four intents, with the same hand-offs"
+          echo "PASS: the backend's metadata.json provides the six intents, with the same hand-offs"
           jq -e '[.uses[].intent] | sort == ["monero.node.configure", "tor.manage"]' "$meta" > /dev/null \
             || { echo "FAIL: the backend's metadata.json does not use the two intents it asks for"; exit 1; }
           echo "PASS: the backend's metadata.json uses monero.node.configure and tor.manage"

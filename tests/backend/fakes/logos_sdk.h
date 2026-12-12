@@ -78,6 +78,8 @@ public:
     QString change_password(const QString &o, const QString &n) { return call("change_password", {o, n}); }
     QString reveal_seed(const QString &p) { return call("reveal_seed", {p}); }
     QString reveal_view_key(const QString &p) { return call("reveal_view_key", {p}); }
+    // Not in monero_wallet_backend yet (README, "Needs from the backend"): the shape asked for there.
+    QString reveal_tx_key(const QString &p, const QString &txid) { return call("reveal_tx_key", {p, txid}); }
     QString forget_wallet(const QString &name) { return call("forget_wallet", {name}); }
     QString close_wallet() { return call("close_wallet"); }
     QString create_subaddress(qint64 account, const QString &label) { return call("create_subaddress", {account, label}); }
