@@ -114,6 +114,42 @@ Item {
         return "It isn't in this wallet's activity."
     }
 
+    // ---- automation (testnet only): a module using ONE wallet, while it is open, with no one confirming ----
+    // monero_wallet_backend's grants. A wallet with one is HOT: badged on its card, in the title and
+    // under it on every tab while open, each with Revoke. Granted only on the wallet the person unlocked.
+    readonly property var automation: ready ? j(backend.automationJson, "{}") : ({})
+    readonly property bool automationSupported: automation.supported === true
+    readonly property var automationGrants: automation.grants || []
+    function grantsOn(wallet) { return root.automationGrants.filter(function (g) { return g.wallet === wallet }) }
+    readonly property var openGrants: walletOpen ? grantsOn(status.wallet || "") : []
+    readonly property bool openHot: openGrants.length > 0
+    function hotLine(grants) { return "Hot · automated by " + grants.map(function (g) { return g.module }).join(", ") }
+    function scopeWords(scope) { return scope === "duties+payouts" ? "its duties and its payouts" : "its duties" }
+    readonly property string dutiesWords: "It can read this wallet's view key, transaction keys, received outputs and key images, sign "
+                                          + "with its spend key, and build payouts, which still wait for you to confirm them."
+    readonly property string payoutsWords: "Its duties, and it sends the payouts it builds itself: money leaves this wallet without "
+                                           + "anyone confirming."
+    property string automationNote: ""
+    function revokeAutomation(wallet, module) {
+        root.automationNote = ""
+        logos.watch(backend.revokeAutomation(wallet, module),
+                    function (e) { root.automationNote = e ? root.friendlyError(e) : "" },
+                    function () { root.automationNote = "The wallet backend did not answer." })
+    }
+    property string automateError: ""
+    property bool automateSending: false
+    property string automateScope: "duties"
+    readonly property bool automateModuleValid: /^[a-z][a-z0-9_]{0,63}$/.test(automateModule.text.trim())
+    function grantAutomation() {
+        root.automateError = ""
+        root.automateSending = true
+        logos.watch(backend.grantAutomation(automateModule.text.trim(), root.automateScope), function (e) {
+            root.automateSending = false
+            if (e) root.automateError = root.friendlyError(e)
+            else automateSheet.close()
+        }, function () { root.automateSending = false; root.automateError = "The wallet backend did not answer." })
+    }
+
     // ---- "Use Tor for": the node module's all, identifying or none, saved per network in Node before any wallet ----
     // Most private first; identifying stays the default.
     readonly property var torUseModes: ["all", "identifying", "none"]
@@ -402,7 +438,7 @@ Item {
     property string sheetError: ""
     readonly property bool anySheetOpen: openWalletSheet.opened || createSheet.opened || seedSheet.opened
                                          || keysSheet.opened || addWalletSheet.opened || nodeSheet.opened || manageAddressesSheet.opened
-                                         || passwordSheet.opened || secretsSheet.opened || forgetSheet.opened || shareSheet.opened
+                                         || passwordSheet.opened || secretsSheet.opened || forgetSheet.opened || shareSheet.opened || automateSheet.opened
     function friendlyError(e) {
         var t = String(e || "").replace(/^(open|create|restore|status|registry|change password|reveal seed|reveal view key|forget)\s*:\s*/i, "").trim()
         if (/invalid password|wrong password/i.test(t)) return "Wrong password. Try again."
@@ -996,7 +1032,7 @@ Item {
     function closeSheets() {
         openWalletSheet.close(); createSheet.close(); seedSheet.close(); addWalletSheet.close(); manageAddressesSheet.close()
         passwordSheet.close(); secretsSheet.close(); forgetSheet.close()
-        keysSheet.close(); nodeSheet.close()
+        keysSheet.close(); nodeSheet.close(); automateSheet.close()
     }
     onWalletOpenChanged: {
         root.hideSecret()
@@ -1053,6 +1089,12 @@ Item {
                             text: "Private payments: hold, send and receive Monero." }
             }
             meta: [
+                LogosBadge {
+                    objectName: "hotBadge"
+                    visible: root.openHot
+                    text: "HOT"
+                    color: Theme.palette.error
+                },
                 LogosBadge {
                     objectName: "viewOnlyBadge"
                     visible: root.viewOnly
@@ -1137,6 +1179,20 @@ Item {
 
         // Notices and errors sit under the tab bar, so the title and the tabs never move when one
         // comes or goes (ADR-0002).
+        // A hot wallet says so on every tab while it is open, with Revoke: it is never easy to miss.
+        LogosNotice {
+            objectName: "hotNotice"
+            Layout.fillWidth: true
+            Layout.maximumWidth: root.contentMax; Layout.alignment: Qt.AlignHCenter
+            severity: LogosNotice.Error
+            shown: root.ready && root.openHot
+            title: root.hotLine(root.openGrants)
+            message: "While this wallet is open, " + root.openGrants.map(function (g) { return g.module + " uses it for " + root.scopeWords(g.scope) }).join("; ")
+                     + ", without anyone confirming. Its funds are at risk if that module, or whoever runs it, misbehaves: keep in it "
+                     + "only what those duties need." + (root.automationNote !== "" ? " " + root.automationNote : "")
+            actions: [ LogosButton { objectName: "hotRevokeButton"; text: "Revoke"; enabled: root.ready
+                                     onClicked: root.revokeAutomation(root.status.wallet, "") } ]
+        }
         LogosNotice {
             objectName: "nodeHoldsSendsNotice"
             Layout.fillWidth: true
@@ -1313,9 +1369,20 @@ Item {
                                             color: Theme.palette.textSecondary; Layout.fillWidth: true; elide: Text.ElideRight }
                                 LogosText { text: (modelData.network || "Network checked when opened") + (modelData.viewOnly ? " · view-only" : "")
                                             textFormat: Text.PlainText; color: Theme.palette.textTertiary; font.pixelSize: Theme.typography.secondaryText }
+                                // Hot: a module uses it, while it is open, without anyone confirming.
+                                LogosText { objectName: "walletHot_" + modelData.name; visible: root.grantsOn(modelData.name).length > 0
+                                            text: root.hotLine(root.grantsOn(modelData.name)) + ". Its funds are at risk while it is open."
+                                            textFormat: Text.PlainText; color: Theme.palette.error; font.weight: Theme.typography.weightBold
+                                            Layout.fillWidth: true; wrapMode: Text.Wrap }
                             }
                             // The filler puts Forget and Open at the end of their line when they are under the name.
-                            meta: [ Item { Layout.fillWidth: true }, LogosIconButton {
+                            meta: [ Item { Layout.fillWidth: true }, LogosButton {
+                                objectName: "revokeWallet_" + modelData.name
+                                visible: root.grantsOn(modelData.name).length > 0
+                                text: "Revoke"
+                                enabled: root.ready
+                                onClicked: root.revokeAutomation(modelData.name, "")
+                            }, LogosIconButton {
                                 objectName: "forgetWallet_" + modelData.name
                                 visible: root.canForget
                                 flat: true
@@ -1936,6 +2003,39 @@ Item {
                                                         : "Show the 25-word recovery phrase or the view key, behind your password."
                                   onChosen: secretsSheet.open() }
 
+                    // ---- Automation (testnet only): who uses this wallet without a person ----
+                    LogosText { text: "Automation"; font.pixelSize: Theme.typography.subtitleText; Layout.topMargin: Theme.spacing.large
+                                visible: root.automationSupported }
+                    Repeater {
+                        model: root.openGrants
+                        delegate: LogosFrame {
+                            id: grantRow
+                            required property var modelData
+                            Layout.fillWidth: true
+                            contentItem: LogosItemLayout {
+                                spacing: Theme.spacing.small
+                                ColumnLayout {
+                                    spacing: Theme.spacing.tiny / 2
+                                    LogosText { textFormat: Text.PlainText; font.weight: Theme.typography.weightBold; Layout.fillWidth: true; wrapMode: Text.Wrap
+                                                color: Theme.palette.error; text: "Hot · automated by " + grantRow.modelData.module }
+                                    LogosText { textFormat: Text.PlainText; Layout.fillWidth: true; wrapMode: Text.Wrap
+                                                color: Theme.palette.textSecondary; font.pixelSize: Theme.typography.secondaryText
+                                                text: "For " + root.scopeWords(grantRow.modelData.scope)
+                                                      + (grantRow.modelData.grantedAt ? ", since " + root.whenOf(grantRow.modelData.grantedAt) : "")
+                                                      + (grantRow.modelData.expiresAt ? ", until " + root.whenOf(grantRow.modelData.expiresAt) : "") + "." }
+                                }
+                                meta: [ Item { Layout.fillWidth: true },
+                                        LogosButton { objectName: "revokeGrant_" + grantRow.modelData.module; text: "Revoke"
+                                                      onClicked: root.revokeAutomation(grantRow.modelData.wallet, grantRow.modelData.module) } ]
+                            }
+                        }
+                    }
+                    SettingsRow { name: "automateOpen"; title: "Let a module use this wallet"; visible: root.automationSupported; enabled: !root.busy
+                                  detail: "For a node's duties on a test network. The wallet becomes hot: the module uses it without anyone confirming."
+                                  onChosen: automateSheet.open() }
+                    LogosText { objectName: "automationNote"; visible: root.automationSupported && root.automationNote !== ""; textFormat: Text.PlainText
+                                Layout.fillWidth: true; Layout.preferredWidth: 1; wrapMode: Text.Wrap; color: Theme.palette.error; text: root.automationNote }
+
                     // ---- Node: the Node sheet's shape, read-only ----
                     // wallet2 binds its node at the open and saves are refused while one is open, so this
                     // shows the stored choice; the sheet on the Wallets screen changes it.
@@ -2110,6 +2210,61 @@ Item {
                     var n = openNameField.text, pw = openPw.text
                     root.startSheetJob("open", function () { backend.openWallet(n, pw) })
                 }
+            }
+        ]
+    }
+
+    // Automate this wallet (testnet only): a module uses the OPEN wallet, which the person unlocked, for
+    // its duties, or its duties and payouts, without anyone confirming. Said plainly, and acknowledged.
+    LogosDialog {
+        id: automateSheet
+        objectName: "automateSheet"
+        closePolicy: root.sheetClosePolicy(root.automateSending)
+        title: "Automate this wallet"
+        preferredWidth: root.wideSheetWidth
+        onOpened: { automateModule.text = ""; automateUnderstood.checked = false; root.automateScope = "duties"; root.automateError = "" }
+        onClosed: { automateModule.text = ""; automateUnderstood.checked = false; root.automateError = "" }
+        body: ColumnLayout {
+            spacing: Theme.spacing.small
+            LogosText { objectName: "automateWalletLine"; textFormat: Text.PlainText; font.weight: Theme.typography.weightBold
+                        Layout.fillWidth: true; elide: Text.ElideRight; text: (root.status.wallet || "") + " · " + root.displayedNetwork }
+            LogosText { Layout.fillWidth: true; Layout.preferredWidth: 1; wrapMode: Text.Wrap; color: Theme.palette.textSecondary
+                        font.pixelSize: Theme.typography.secondaryText
+                        text: "Only the open wallet can be automated: you unlocked it. For another wallet, close this one and open that one." }
+            LogosNotice { objectName: "automateMainnet"; Layout.fillWidth: true; severity: LogosNotice.Error
+                          shown: root.displayedNetwork === "mainnet"
+                          title: "Test networks only"; message: "Automation isn't offered on mainnet." }
+            LogosTextField { id: automateModule; objectName: "automateModuleField"; placeholderText: "Module, such as zxmr_module"
+                             Layout.fillWidth: true; enabled: !root.automateSending }
+            LogosRadioButton { objectName: "automateScope_duties"; checkable: false; checked: root.automateScope === "duties"
+                               Layout.fillWidth: true; text: "Its duties"; onClicked: root.automateScope = "duties" }
+            LogosText { Layout.fillWidth: true; Layout.preferredWidth: 1; wrapMode: Text.Wrap; color: Theme.palette.textSecondary
+                        font.pixelSize: Theme.typography.secondaryText; text: root.dutiesWords }
+            LogosRadioButton { objectName: "automateScope_payouts"; checkable: false; checked: root.automateScope === "duties+payouts"
+                               Layout.fillWidth: true; text: "Its duties and payouts"; onClicked: root.automateScope = "duties+payouts" }
+            LogosText { Layout.fillWidth: true; Layout.preferredWidth: 1; wrapMode: Text.Wrap; color: Theme.palette.textSecondary
+                        font.pixelSize: Theme.typography.secondaryText; text: root.payoutsWords }
+            LogosNotice {
+                objectName: "automateWarning"; Layout.fillWidth: true; severity: LogosNotice.Error
+                title: "This wallet's funds are at risk"
+                message: "While it is open, the module uses this wallet without asking you"
+                         + (root.automateScope === "duties+payouts" ? ", and sends payments out of it." : "; only its payouts still wait for you to confirm them.")
+                         + " If the module, or whoever runs it, misbehaves, what it does can't be undone. Keep in this wallet only what"
+                         + " the duties need. It shows as hot until you revoke."
+            }
+            LogosCheckbox { id: automateUnderstood; objectName: "automateUnderstood"; enabled: !root.automateSending
+                            Layout.fillWidth: true; text: "I understand the risk" }
+            LogosText { objectName: "automateError"; visible: text !== ""; Layout.fillWidth: true; Layout.preferredWidth: 1; wrapMode: Text.Wrap
+                        textFormat: Text.PlainText; color: Theme.palette.error; text: root.automateError }
+        }
+        rightActions: [
+            LogosButton { objectName: "automateCancel"; text: "Cancel"; enabled: !root.automateSending; onClicked: automateSheet.close() },
+            LogosButton {
+                objectName: "automateGrant"; variant: LogosButton.Variant.Primary
+                text: root.automateSending ? "Granting…" : "Make it hot"
+                enabled: root.ready && !root.automateSending && root.walletOpen && root.automateModuleValid && automateUnderstood.checked
+                         && root.displayedNetwork !== "mainnet"
+                onClicked: root.grantAutomation()
             }
         ]
     }

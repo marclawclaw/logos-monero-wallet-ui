@@ -152,6 +152,12 @@ Item {
             note("dismissShare", [request])
             if (request === JSON.parse(shareJson || "{}").request) shareJson = ""
         }
+        // Automation grants, as automation_status() lists them; granting and revoking answer
+        // `automationReply` ("" done).
+        property string automationJson: ""
+        property string automationReply: ""
+        function grantAutomation(module, scope) { note("grantAutomation", [module, scope]); return automationReply }
+        function revokeAutomation(wallet, module) { note("revokeAutomation", [wallet, module]); return automationReply }
         // The backend's asks to other apps, as the tests answer them.
         property string nodeAskJson: "{}"
         property string torAskJson: "{}"
@@ -229,6 +235,7 @@ Item {
         fake.sendStatusJson = JSON.stringify(o)
     }
     readonly property string payTo: "5" + "A".repeat(94)
+    property string walletsBefore: "[]"
     function shareAsk(o) {
         var r = { request: "r1", kind: "address", requester: "zxmr_backend", wallet: "", label: "", fresh: false, txid: "" }
         for (var k in o) r[k] = o[k]
@@ -1159,6 +1166,99 @@ Item {
         function (v) {
             expect("...and Decline there answers it", [fake.last("dismissShare"), shown("shareWaitsNotice")], [["dismissShare", "r4"], false])
             fake.historyJson = ""; fake.receiveJson = ""
+            scene.walletsBefore = fake.walletsJson
+            fake.walletsJson = JSON.stringify([{ name: "w", network: "stagenet" }, { name: "till", network: "stagenet" }])
+            fake.automationJson = JSON.stringify({ supported: true, grants: [{ wallet: "till", module: "zxmr_module", scope: "duties",
+                                                                                grantedAt: 1765500000, hot: true, open: false }] })
+        },
+        // ---- automation (testnet only): a module using one wallet without anyone confirming ----
+        function (v) {
+            expect("a hot wallet says so on its card, in red, with Revoke",
+                   [shown("walletHot_till"), prop("walletHot_till", "text"), shown("revokeWallet_till"), shown("walletHot_w"), shown("revokeWallet_w")],
+                   [true, "Hot · automated by zxmr_module. Its funds are at risk while it is open.", true, false, false])
+            expect("...not in the title while another is open, or none", [shown("hotBadge"), shown("hotNotice")], [false, false])
+            click("revokeWallet_till")
+        },
+        function (v) {
+            expect("Revoke on the card takes every grant on that wallet away", fake.last("revokeAutomation"), ["revokeAutomation", "till", ""])
+            fake.automationJson = JSON.stringify({ supported: true, grants: [{ wallet: "w", module: "zxmr_module", scope: "duties+payouts",
+                                                                                grantedAt: 1765500000, hot: true, open: true }] })
+            scene.walletOpen()
+        },
+        function (v) {},
+        function (v) {
+            expect("open, a hot wallet is badged in the title", [shown("hotBadge"), prop("hotBadge", "text")], [true, "HOT"])
+            expect("...and says so under it, with what the module does and Revoke",
+                   [shown("hotNotice"), prop("hotNotice", "title"), prop("hotNotice", "message").indexOf("zxmr_module uses it for its duties and its payouts, without anyone confirming") > 0,
+                    prop("hotNotice", "message").indexOf("Its funds are at risk") > 0, shown("hotRevokeButton")],
+                   [true, "Hot · automated by zxmr_module", true, true, true])
+            v.selectTab(4)
+        },
+        function (v) {
+            expect("...on every tab", shown("hotNotice"), true)
+            expect("Settings lists the grant, with its own Revoke, and offers another", [shown("revokeGrant_zxmr_module"), shown("automateOpen")], [true, true])
+            click("revokeGrant_zxmr_module")
+        },
+        function (v) {
+            expect("...which takes that module's grant away", fake.last("revokeAutomation"), ["revokeAutomation", "w", "zxmr_module"])
+            fake.automationReply = "not authorized"
+            click("hotRevokeButton")
+        },
+        function (v) {
+            expect("a refused revoke says why, and the badge stays", [prop("hotNotice", "message").indexOf("Not authorized") > 0, shown("hotBadge")], [true, true])
+            fake.automationReply = ""
+            fake.automationJson = JSON.stringify({ supported: true, grants: [] })
+            click("automateOpen")
+        },
+        function (v) {
+            expect("the grant sheet: on the open wallet, with a warning", [prop("automateSheet", "opened"), prop("automateWalletLine", "text"),
+                   shown("automateWarning"), prop("automateWarning", "title"), shown("automateMainnet")],
+                   [true, "w · stagenet", true, "This wallet's funds are at risk", false])
+            expect("...duties first, its payouts still confirmed", [prop("automateScope_duties", "checked"),
+                   prop("automateWarning", "message").indexOf("only its payouts still wait for you to confirm them") > 0], [true, true])
+            expect("...nothing granted without a module and the acknowledgement", prop("automateGrant", "enabled"), false)
+            setText("automateModuleField", "zxmr_module")
+        },
+        function (v) {
+            expect("...a module, but not acknowledged: still not", prop("automateGrant", "enabled"), false)
+            setText("automateModuleField", "ZXMR module")
+            find(v, "automateUnderstood", 0).checked = true
+        },
+        function (v) {
+            expect("...not a module's name: not", prop("automateGrant", "enabled"), false)
+            setText("automateModuleField", "zxmr_module")
+            click("automateScope_payouts")
+        },
+        function (v) {
+            expect("payouts too: the warning says money leaves without anyone confirming",
+                   [prop("automateScope_payouts", "checked"), prop("automateWarning", "message").indexOf("and sends payments out of it") > 0,
+                    prop("automateGrant", "enabled")], [true, true, true])
+            fake.automationReply = "not authorized"
+            click("automateGrant")
+        },
+        function (v) {
+            expect("a refused grant: the sheet stays and says why", [prop("automateSheet", "opened"), prop("automateError", "text")], [true, "Not authorized"])
+            fake.automationReply = ""
+            click("automateGrant")
+        },
+        function (v) {},
+        function (v) {
+            expect("granted: the module and scope, and the sheet goes", [fake.last("grantAutomation"), prop("automateSheet", "visible")],
+                   [["grantAutomation", "zxmr_module", "duties+payouts"], false])
+            scene.walletOpen({ network: "mainnet" })
+            click("automateOpen")
+        },
+        function (v) {
+            expect("on mainnet: refused, said", [shown("automateMainnet"), prop("automateGrant", "enabled")], [true, false])
+            find(v, "automateSheet", 0).close()
+            fake.automationJson = JSON.stringify({ supported: false, grants: [] })
+        },
+        function (v) {
+            expect("a backend without automation: nothing offered", [shown("automateOpen"), shown("hotNotice")], [false, false])
+            fake.automationJson = ""
+            fake.walletsJson = scene.walletsBefore
+            fake.statusJson = JSON.stringify({ state: "no_wallet", activeNetwork: "stagenet" })
+            v.selectTab(0)
         },
         // ---- the same intents through intents_module: the backend answers, the view shows ----
         function (v) {
@@ -1340,7 +1440,8 @@ Item {
         function (v) { v.secretKind = "mnemonic seed"; v.shownSecret = "word ".repeat(25).trim() },
         function (v) { scene.sheetCheck("secretsSheet", true); scene.shareAsk({ request: "p1", label: "zXMR redemption 4" }) },
         function (v) { scene.sheetCheck("shareSheet", true); scene.shareAsk({ request: "p2", kind: "txKey", txid: "1a".repeat(32) }) },
-        function (v) { scene.sheetCheck("shareSheet", true); fake.shareJson = "" },
+        function (v) { scene.sheetCheck("shareSheet", true); fake.shareJson = ""; find(v, "automateSheet", 0).open() },
+        function (v) { scene.sheetCheck("automateSheet", true) },
         // ---- a desktop's width again: dialogs in place, the menu a dropdown ----
         function (v) { scene.width = 1280 },
         function (v) {},
