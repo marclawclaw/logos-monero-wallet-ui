@@ -284,6 +284,18 @@ have upstream yet. This app is built for them already; nothing here forks them.
    sheet and cancels it. Neither the backend nor the engine has a sweep or fee-from-amount option today:
    the amount paid is the amount asked, the fee on top; if one is added, it must stay off unless asked.
 
+3. **Automation** (testnet only), for a node module doing a custodian's duties, such as zXMR's. Being
+   added in marclawclaw's backend fork, branch `automation` (not pushed when this was written; coded
+   against its contract):
+   - `grant_automation(doc)`, `doc` = `{ wallet, module, scope: "duties" | "duties+payouts", expiresAt? }`,
+     and `revoke_automation(wallet, module)` (`module` "" revokes every grant on the wallet): custodian
+     only, `{ ok }` or `{ ok: false, error }`.
+   - `automation_status()` → `{ grants: [{ wallet, module, scope, grantedAt, expiresAt?, hot: true, open }] }`.
+   - the `automation_changed` event.
+
+   The calls are made only where the typed client has them (`src/backend_ahead.h`); built against
+   upstream's backend, Settings offers no automation and no wallet shows hot.
+
 ## Backend
 
 The backend runs as the core module `monero_wallet_ui_backend` (`"backend": "module"`), not in
@@ -311,6 +323,29 @@ against a fake `monero_wallet_backend` and `intents_module` (`backend`, `tests/b
 `monero_node_module`'s flake publishes no `config`, so the runners (`nix run`, `.#ui-tests`,
 `.#ui-dev`, `.#ui-dev-portable`) hand Basecamp its `tor_module`, the portable build to the
 portable one (`nix flake check`: `runners`).
+
+## Automation (testnet only)
+
+A custodian can let a node module (zXMR's `zxmr_module`, say) use **one** wallet without a person:
+while that wallet is open, the module reads what its duties need (view key, transaction keys,
+received outputs, key images, signatures) and builds payouts, and with the `duties+payouts` scope it
+also sends the payouts it built, with no one confirming. `monero_wallet_backend` keeps the grants
+("Needs from the backend", 3); this app shows them and makes them.
+
+- **Hot, everywhere.** A wallet with a grant says "Hot · automated by <module>. Its funds are at risk
+  while it is open." on its card, with **Revoke**. Open, it has a red **HOT** badge in the title and,
+  on every tab, a notice saying which module uses it for what, without anyone confirming, and to keep
+  in it only what the duties need, with **Revoke** (every grant on it). Settings lists each grant with
+  its scope and when it was granted, each with its own Revoke. The list is read when a wallet opens,
+  on every refresh and on `automation_changed`; a read that fails keeps what is shown, so a hot wallet
+  is never shown cold for want of an answer.
+- **Granting.** Settings → **Let a module use this wallet** opens a sheet on the **open** wallet only
+  (the person unlocked it: for another, close this one and open that). It takes the module's name, the
+  scope (duties first; what each lets the module do, said under it), a warning that the funds are at
+  risk and that what the module does can't be undone, and "I understand the risk" before **Make it
+  hot**. Refused on mainnet, here and in the backend slot.
+- Testnet only, and nothing more than this: Logos core's per-method permissions replace it before
+  mainnet.
 
 ## Networks
 

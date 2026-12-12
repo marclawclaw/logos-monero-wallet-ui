@@ -149,6 +149,7 @@ void MoneroWalletUiBackend::onContextReady() {
     b.onSync_progress([this](QString) { QTimer::singleShot(0, [this] { readTick(false); }); });
     b.onBalance_changed([this](QString) { QTimer::singleShot(0, [this] { loadBalances(); }); });
     b.onSend_status_changed([this](QString, QString) { QTimer::singleShot(0, [this] { pollSend(); }); });
+    automation::watch(b, [this] { QTimer::singleShot(0, this, [this] { loadAutomation(); }); });
     auto intents = modules().bind_intents(kIntentsModule);
     intents.onSettled([this](QString handle) {
         QTimer::singleShot(0, this, [this, handle] {
@@ -181,6 +182,8 @@ void MoneroWalletUiBackend::readTick(bool all) {
     syncHistoryToHeight();
     // Read only on a refresh otherwise: a busy engine then left Receive without an address.
     if (all && parse(receiveJson()).value("address").toString().isEmpty()) loadReceive();
+    // A grant can come or go from outside this app (another custodian, an expiry): the badge follows.
+    if (all) loadAutomation();
     m_ticking = false;
 }
 
@@ -351,6 +354,7 @@ void MoneroWalletUiBackend::refresh() {
     loadBalances();
     loadReceive();
     refreshHistory();
+    loadAutomation();
     setDataLoading(false);
 }
 
@@ -405,6 +409,68 @@ void MoneroWalletUiBackend::readHistory(bool quiet) {
         m_historyHasPending = false;
         m_historyReadAge.invalidate();
     }
+}
+
+// ---- automation (testnet only) ------------------------------------------------------------
+// A custodian lets a module use ONE wallet, while it is open, without a person confirming. The app
+// shows every such wallet as hot, with Revoke, and grants only on the wallet the person unlocked.
+
+void MoneroWalletUiBackend::loadAutomation() {
+    if (m_unloading) return;
+    if constexpr (!canAutomate<WalletBackendClient>) {
+        if (automationJson().isEmpty()) setAutomationJson(QStringLiteral("{\"supported\":false,\"grants\":[]}"));
+        return;
+    }
+    const quint64 n = beginRead(AutomationRead);
+    const QString r = automation::status(modules().monero_wallet_backend);
+    if (!newest(AutomationRead, n)) return;
+    const QJsonObject o = parse(r);
+    // Unread is not "no grants": what is shown stays until a read answers.
+    if (o.contains("ok") && !o.value("ok").toBool()) return;
+    if (!o.value("grants").isArray()) return;
+    const QString json = compact(QJsonObject{{"supported", true}, {"grants", o.value("grants").toArray()}});
+    if (json != automationJson()) setAutomationJson(json);
+}
+
+QString MoneroWalletUiBackend::grantAutomation(QString module, QString scope) {
+    if (closing("granting automation")) return QStringLiteral("the app is closing");
+    if constexpr (!canAutomate<WalletBackendClient>) return QStringLiteral("this wallet's backend cannot automate a wallet");
+    static const QRegularExpression name(QStringLiteral("^[a-z][a-z0-9_]{0,63}$"));
+    module = module.trimmed();
+    if (!name.match(module).hasMatch()) return QStringLiteral("a module's name, such as zxmr_module");
+    if (scope != QLatin1String("duties") && scope != QLatin1String("duties+payouts"))
+        return QStringLiteral("the scope is duties or duties+payouts");
+    loadStatus();
+    if (m_unloading) return QStringLiteral("the app is closing");
+    const QJsonObject st = parse(statusJson());
+    const QString state = st.value("state").toString();
+    if (state != QLatin1String("ready") && state != QLatin1String("syncing"))
+        return QStringLiteral("open the wallet first: only an unlocked wallet can be automated");
+    if (st.value("network").toString() == QLatin1String("mainnet")) return QStringLiteral("automation is for test networks only");
+    const QString wallet = st.value("wallet").toString();
+    const QJsonObject o = parse(automation::grant(modules().monero_wallet_backend,
+                                                  compact(QJsonObject{{"wallet", wallet}, {"module", module}, {"scope", scope}})));
+    if (!o.value("ok").toBool()) {
+        const QString e = o.value("error").toString();
+        return e.isEmpty() ? QStringLiteral("the wallet backend did not answer") : e;
+    }
+    qInfo().noquote() << "monero_wallet_ui: automation granted to" << module << "on" << wallet << "(" + scope + ")";
+    loadAutomation();
+    return {};
+}
+
+QString MoneroWalletUiBackend::revokeAutomation(QString wallet, QString module) {
+    if (closing("revoking automation")) return QStringLiteral("the app is closing");
+    if constexpr (!canAutomate<WalletBackendClient>) return QStringLiteral("this wallet's backend cannot automate a wallet");
+    if (wallet.isEmpty()) return QStringLiteral("no wallet named");
+    const QJsonObject o = parse(automation::revoke(modules().monero_wallet_backend, wallet, module.trimmed()));
+    if (!o.value("ok").toBool()) {
+        const QString e = o.value("error").toString();
+        return e.isEmpty() ? QStringLiteral("the wallet backend did not answer") : e;
+    }
+    qInfo().noquote() << "monero_wallet_ui: automation revoked on" << wallet << (module.isEmpty() ? QStringLiteral("(every module)") : module);
+    loadAutomation();
+    return {};
 }
 
 // ---- wallet management -------------------------------------------------------------------

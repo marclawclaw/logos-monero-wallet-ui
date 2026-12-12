@@ -80,6 +80,12 @@ public:
     QString reveal_view_key(const QString &p) { return call("reveal_view_key", {p}); }
     // Not in monero_wallet_backend yet (README, "Needs from the backend"): the shape asked for there.
     QString reveal_tx_key(const QString &p, const QString &txid) { return call("reveal_tx_key", {p, txid}); }
+    // Automation, as marclawclaw's backend fork has it (branch automation).
+    QString grant_automation(const QString &doc) { return call("grant_automation", {doc}); }
+    QString revoke_automation(const QString &wallet, const QString &module) { return call("revoke_automation", {wallet, module}); }
+    QString automation_status() { return call("automation_status"); }
+    void onAutomation_changed(std::function<void(QString)> cb) { automationChanged = std::move(cb); }
+    std::function<void(QString)> automationChanged;
     QString forget_wallet(const QString &name) { return call("forget_wallet", {name}); }
     QString close_wallet() { return call("close_wallet"); }
     QString create_subaddress(qint64 account, const QString &label) { return call("create_subaddress", {account, label}); }

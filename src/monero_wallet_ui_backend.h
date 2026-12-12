@@ -78,6 +78,10 @@ public:
     QString deliver(const QString &dispatch, const QString &intent, const QString &paramsJson,
                     const QString &requester);
 
+    // Automation (testnet only).
+    QString grantAutomation(QString module, QString scope) override;
+    QString revokeAutomation(QString wallet, QString module) override;
+
     // Asks to other apps, through intents_module.
     void askNodeConfigure(QString network) override;
     void askTorManage() override;
@@ -99,6 +103,7 @@ private:
     void publishReceiveSelection();
     void loadBalances();
     void loadReceive();
+    void loadAutomation();
     void readHistory(bool quiet);
     void syncHistoryToHeight();
     void readTick(bool all);
@@ -154,7 +159,7 @@ private:
     // read of a kind applies; readsChanged() drops every read out, once a switch or a save changed
     // what it reads.
     enum Read { StatusRead, HealthRead, NetworksRead, WalletsRead, NodeConfigRead, TorUseRead, LocalNodeRead,
-                BalancesRead, ReceiveRead, HistoryRead, Reads };
+                BalancesRead, ReceiveRead, HistoryRead, AutomationRead, Reads };
     quint64 beginRead(Read r) { return ++m_reads[r]; }
     bool newest(Read r, quint64 n) const { return m_reads[r] == n; }
     void readsChanged() { for (quint64 &r : m_reads) ++r; }

@@ -169,6 +169,19 @@ class MoneroWalletUi
     // The person declined, or the sheet went away: answered cancelled. Another request is left waiting.
     SLOT(void dismissShare(QString request))
 
+    // ---- automation: a module using ONE wallet without a person (testnet only) ----
+    // monero_wallet_backend's grants, as automation_status() lists them:
+    // { supported, grants: [{ wallet, module, scope: duties|duties+payouts, grantedAt, expiresAt?, hot, open }] }.
+    // supported false: the backend this app was built against has no automation. "" until read.
+    // A wallet with a grant is HOT: while it is open, its module uses it without anyone confirming.
+    PROP(QString automationJson="" READONLY)
+    // Let `module` use the OPEN wallet (the person unlocked it) with `scope`. CUSTODIAN at the
+    // backend. Refused on mainnet: automation is for test networks. "" once granted, else why not.
+    SLOT(QString grantAutomation(QString module, QString scope))
+    // Take `module`'s grant on `wallet` away, or every grant on it when `module` is empty.
+    // "" once revoked, else why not.
+    SLOT(QString revokeAutomation(QString wallet, QString module))
+
     // ---- asks to other apps, through intents_module ----
     // The newest ask of each kind, as { n, state, error? }. n counts that kind's asks. state:
     // asking, waiting (intents_module took it), refused (intents_module would not take it),

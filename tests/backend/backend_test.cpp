@@ -1441,6 +1441,89 @@ private slots:
         QCOMPARE(b->shareTxKey("d93", "pw"), QStringLiteral("the app is closing"));
         QCOMPARE(wallet().count("reveal_tx_key"), 0);
     }
+
+    // ---- automation (testnet only) ----
+
+    // automation_status() is read on refresh and on each automation_changed event, every grant hot.
+    void automationIsReadOnRefreshAndOnItsEvent() {
+        start();
+        wallet().answer("automation_status", "{\"ok\":true,\"grants\":[{\"wallet\":\"w\",\"module\":\"zxmr_module\",\"scope\":\"duties\","
+                                             "\"grantedAt\":1765500000,\"hot\":true,\"open\":true}]}");
+        b->refresh();
+        const QJsonObject a = parse(b->automationJson());
+        QCOMPARE(a.value("supported").toBool(), true);
+        QCOMPARE(a.value("grants").toArray().size(), 1);
+        QCOMPARE(a.value("grants").toArray().at(0).toObject().value("module").toString(), QStringLiteral("zxmr_module"));
+        QVERIFY(wallet().automationChanged);
+        wallet().answer("automation_status", "{\"ok\":true,\"grants\":[]}");
+        wallet().automationChanged(QStringLiteral("{}"));
+        QTRY_COMPARE_WITH_TIMEOUT(parse(b->automationJson()).value("grants").toArray().size(), 0, 5000);
+    }
+
+    // A read that fails is not "no grants": the hot badge stays.
+    void anUnreadAutomationKeepsTheBadge() {
+        start();
+        wallet().answer("automation_status", "{\"ok\":true,\"grants\":[{\"wallet\":\"w\",\"module\":\"zxmr_module\",\"scope\":\"duties\",\"hot\":true}]}");
+        b->refresh();
+        const QString shown = b->automationJson();
+        wallet().answer("automation_status", "");
+        b->refresh();
+        QCOMPARE(b->automationJson(), shown);
+        wallet().answer("automation_status", "{\"ok\":false,\"error\":\"busy\"}");
+        b->refresh();
+        QCOMPARE(b->automationJson(), shown);
+    }
+
+    // Granted on the open wallet only, named by the backend's status, with the scope chosen.
+    void automationIsGrantedOnTheOpenWallet() {
+        start();
+        QCOMPARE(b->grantAutomation("zxmr_module", "duties+payouts"), QString());
+        const FakeWalletBackend::Call *grant = nullptr;
+        for (const FakeWalletBackend::Call &c : wallet().calls) if (c.method == "grant_automation") grant = &c;
+        QVERIFY(grant);
+        QCOMPARE(parse(grant->args.at(0).toString()),
+                 (QJsonObject{{"wallet", "w"}, {"module", "zxmr_module"}, {"scope", "duties+payouts"}}));
+        QVERIFY(wallet().count("automation_status") > 0);
+    }
+
+    void automationIsRefusedWithoutAnUnlockedTestWallet() {
+        start();
+        QCOMPARE(b->grantAutomation("ZXMR module", "duties"), QStringLiteral("a module's name, such as zxmr_module"));
+        QCOMPARE(b->grantAutomation("zxmr_module", "everything"), QStringLiteral("the scope is duties or duties+payouts"));
+        wallet().answer("wallet_status", kClosed);
+        QCOMPARE(b->grantAutomation("zxmr_module", "duties"), QStringLiteral("open the wallet first: only an unlocked wallet can be automated"));
+        wallet().answer("wallet_status", "{\"ok\":true,\"state\":\"ready\",\"wallet\":\"w\",\"network\":\"mainnet\"}");
+        QCOMPARE(b->grantAutomation("zxmr_module", "duties"), QStringLiteral("automation is for test networks only"));
+        QCOMPARE(wallet().count("grant_automation"), 0);
+        wallet().answer("wallet_status", kOpen);
+        wallet().answer("grant_automation", "{\"ok\":false,\"error\":\"not authorized\"}");
+        QCOMPARE(b->grantAutomation("zxmr_module", "duties"), QStringLiteral("not authorized"));
+    }
+
+    // Revoke names the wallet, and the module or "" for every module on it.
+    void automationIsRevoked() {
+        start();
+        QCOMPARE(b->revokeAutomation("w", "zxmr_module"), QString());
+        QCOMPARE(b->revokeAutomation("w", ""), QString());
+        QList<QVariantList> args;
+        for (const FakeWalletBackend::Call &c : wallet().calls) if (c.method == "revoke_automation") args << c.args;
+        QCOMPARE(args, (QList<QVariantList>{{QStringLiteral("w"), QStringLiteral("zxmr_module")}, {QStringLiteral("w"), QString()}}));
+        QCOMPARE(b->revokeAutomation("", "zxmr_module"), QStringLiteral("no wallet named"));
+        wallet().answer("revoke_automation", "{\"ok\":false,\"error\":\"not authorized\"}");
+        QCOMPARE(b->revokeAutomation("w", ""), QStringLiteral("not authorized"));
+    }
+
+    // Built against a backend without automation, the app says so and calls nothing.
+    void automationNeedsTheBackendsMethods() {
+        struct Without { QString automation_status() { return {}; } };
+        static_assert(!canAutomate<Without>, "a backend without grant_automation");
+        static_assert(canAutomate<FakeWalletBackend>, "a backend with automation");
+        static_assert(CanWatchAutomation<FakeWalletBackend>::value, "a backend with automation_changed");
+        static_assert(!CanWatchAutomation<Without>::value, "a backend without automation_changed");
+        Without w;
+        QVERIFY(!parse(automation::grant(w, QStringLiteral("{}"))).value("ok").toBool());
+        QVERIFY(!parse(automation::status(w)).value("ok").toBool());
+    }
 };
 
 QTEST_GUILESS_MAIN(BackendTest)
