@@ -1114,6 +1114,17 @@ Item {
         function (v) {},
         function (v) {
             expect("Decline answers it", [fake.last("dismissShare"), prop("shareSheet", "visible")], [["dismissShare", "r2"], false])
+            scene.shareAsk({ request: "r2b", label: "zXMR reserve", primary: true })
+        },
+        function (v) {
+            expect("the main address asked for: it alone, chosen", [prop("sharePick_0", "checked"), shown("sharePick_-1") === true, shown("sharePick_2") === true],
+                   [true, false, false])
+            expect("...saying it is the only choice", prop("shareSheet", "opened"), true)
+            click("shareButton")
+        },
+        function (v) {},
+        function (v) {
+            expect("Share hands the backend the main address", fake.last("shareAddress"), ["shareAddress", "r2b", 0])
             fake.historyJson = JSON.stringify({ rows: [{ direction: "out", amount: "250000000000", amountXmr: "0.250000000000", feeXmr: "0.00003",
                                                          timestamp: 1764720000, confirmations: 3, txid: "ab".repeat(32) }] })
             scene.shareAsk({ request: "r3", kind: "txKey", txid: "ab".repeat(32) })

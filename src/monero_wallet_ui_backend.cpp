@@ -1103,6 +1103,12 @@ void MoneroWalletUiBackend::takeShare(ShareKind kind, const QString &dispatch, c
             if (!params.value("fresh").isBool()) return refuse("fresh is not a bool");
             share.fresh = params.value("fresh").toBool();
         }
+        if (params.contains("primary")) {
+            if (!params.value("primary").isBool()) return refuse("primary is not a bool");
+            share.primary = params.value("primary").toBool();
+        }
+        // A new address is never the main one.
+        if (share.primary && share.fresh) return refuse("primary and fresh together");
     } else {
         share.txid = params.value("txid").isString() ? params.value("txid").toString().trimmed().toLower() : QString();
         if (!txidHex.match(share.txid).hasMatch()) return refuse("txid is not 64 hex characters");
@@ -1119,7 +1125,7 @@ void MoneroWalletUiBackend::takeShare(ShareKind kind, const QString &dispatch, c
     m_share = share;
     setShareJson(compact(QJsonObject{{"request", dispatch}, {"kind", kind == AddressShare ? "address" : "txKey"},
                                      {"requester", requester}, {"wallet", share.wallet}, {"label", share.label},
-                                     {"fresh", share.fresh}, {"txid", share.txid}}));
+                                     {"fresh", share.fresh}, {"primary", share.primary}, {"txid", share.txid}}));
     m_shareExpiry.start(int(UnlockBook::kBrokerDeadlineMs));
     qInfo().noquote() << "monero_wallet_ui:" << intent << "for" << requester << "is on screen";
     emit shareRequested(dispatch);
@@ -1130,6 +1136,7 @@ QString MoneroWalletUiBackend::shareAddress(QString request, int index) {
     const QString gone = QStringLiteral("this request is no longer waiting");
     if (request.isEmpty() || request != m_share.dispatch || m_share.kind != AddressShare) return gone;
     if (m_share.fresh && index >= 0) return QStringLiteral("a new address was asked for");
+    if (m_share.primary && index != 0) return QStringLiteral("the main address was asked for");
     loadStatus();
     if (m_unloading) return QStringLiteral("the app is closing");
     if (request != m_share.dispatch) return gone;
