@@ -74,7 +74,7 @@ Item {
     readonly property bool shareOtherWallet: shareRequest !== "" && walletOpen && !!backendShare.wallet && status.wallet !== backendShare.wallet
     property string shareError: ""
     property bool shareSending: false
-    // The address picked on the sheet: -1 a new one.
+    // The address picked on the sheet: -1 a new one; 0 the main address, the only choice when it is asked for alone.
     property int sharePick: -1
     // The request whose wallet's open sheet was offered, once.
     property string shareOpenOffered: ""
@@ -82,7 +82,7 @@ Item {
     function showShare() {
         if (root.shareRequest === "") { if (shareSheet.opened) shareSheet.close(); return }
         if (root.walletOpen) {
-            if (!shareSheet.opened) { root.shareError = ""; root.sharePick = -1; shareSheet.open() }
+            if (!shareSheet.opened) { root.shareError = ""; root.sharePick = root.backendShare.primary ? 0 : -1; shareSheet.open() }
             return
         }
         if (shareSheet.opened) shareSheet.close()
@@ -970,6 +970,11 @@ Item {
         var subs = root.receiveRead ? (receive.subaddresses || []) : []
         for (var i = 0; i < subs.length; i++) if (subs[i].index === root.selectedIndex) return subs[i]
         return ({})
+    }
+    // The main address alone, for a request that asks for no other.
+    readonly property var shareMainRow: {
+        var main = root.receiveRows.filter(function (r) { return r.index === 0 })
+        return main.length ? main : [{ index: 0, address: "" }]
     }
     function addressTitle(sub) {
         if (!sub || sub.index === undefined) return ""
@@ -2302,7 +2307,7 @@ Item {
                             Layout.fillWidth: true; Layout.preferredWidth: 1; text: "For: " + (root.backendShare.label || "") }
                 Repeater {
                     objectName: "shareChoices"
-                    model: [{ index: -1 }].concat(root.backendShare.fresh ? [] : root.receiveRows)
+                    model: root.backendShare.primary ? root.shareMainRow : [{ index: -1 }].concat(root.backendShare.fresh ? [] : root.receiveRows)
                     delegate: RowLayout {
                         id: choice
                         required property var modelData
@@ -2326,7 +2331,8 @@ Item {
                 LogosText { Layout.fillWidth: true; Layout.preferredWidth: 1; wrapMode: Text.Wrap; color: Theme.palette.textSecondary
                             font.pixelSize: Theme.typography.secondaryText
                             text: "With an address, anyone can pay you; it doesn't let them spend or see your balance. "
-                                  + "A new address keeps this payment apart from your others." }
+                                  + (root.backendShare.primary ? "It asked for the main address, the one this wallet's keys sign for: there is no other choice."
+                                                               : "A new address keeps this payment apart from your others.") }
             }
             // A transaction key: which payment, what the key gives away, and the password that unlocks it.
             ColumnLayout {
