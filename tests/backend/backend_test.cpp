@@ -1286,6 +1286,29 @@ private slots:
         QCOMPARE(wallet().count("create_subaddress"), 0);
     }
 
+    // Asked for the primary address: only the main one (index 0) is handed over, never a new one or another.
+    void aReceiveAddressAskedForThePrimaryHandsOverTheMainAddressOnly() {
+        start();
+        wallet().answer("receive_info", "{\"ok\":true,\"address\":\"4PRIMARY\",\"subaddresses\":[{\"index\":0,\"address\":\"4PRIMARY\"},"
+                                        "{\"index\":2,\"address\":\"8TWO\",\"label\":\"rent\"}]}");
+        b->deliver("d83", "monero.wallet.receive_address", "{\"label\":\"zXMR reserve\",\"primary\":true}", "zxmr_backend");
+        QTRY_COMPARE_WITH_TIMEOUT(b->shareJson().isEmpty(), false, 5000);
+        const QJsonObject share = parse(b->shareJson());
+        QCOMPARE(share.value("primary").toBool(), true);
+        QCOMPARE(share.value("fresh").toBool(), false);
+        QCOMPARE(b->shareAddress("d83", 2), QStringLiteral("the main address was asked for"));
+        QCOMPARE(b->shareAddress("d83", -1), QStringLiteral("the main address was asked for"));
+        QCOMPARE(wallet().count("create_subaddress"), 0);
+        QVERIFY(intents().responds.isEmpty());
+        QCOMPARE(b->shareAddress("d83", 0), QString());
+        QTRY_COMPARE_WITH_TIMEOUT(intents().responds.size(), 1, 5000);
+        const QJsonObject a = parse(intents().responds.at(0).dataJson);
+        QCOMPARE(a.value("address").toString(), QStringLiteral("4PRIMARY"));
+        QCOMPARE(a.value("addressIndex").toInt(), 0);
+        QCOMPARE(a.value("accountIndex").toInt(), 0);
+        QCOMPARE(wallet().count("create_subaddress"), 0);
+    }
+
     // Named for a wallet that isn't the one open, or with none open: nothing is handed over, and it waits.
     void aReceiveAddressWaitsForItsWallet() {
         start();
@@ -1349,7 +1372,7 @@ private slots:
 
     void aShareRequestOfTheWrongShapeIsABadRequest() {
         start();
-        const QStringList receive = {"{\"wallet\":5}", "{\"fresh\":\"yes\"}", "{\"label\":7}",
+        const QStringList receive = {"{\"wallet\":5}", "{\"fresh\":\"yes\"}", "{\"primary\":\"yes\"}", "{\"primary\":true,\"fresh\":true}", "{\"label\":7}",
                                      QStringLiteral("{\"label\":\"%1\"}").arg(QStringLiteral("x").repeated(65)), "{\"label\":\"a\\nb\"}"};
         const QStringList txKey = {"{}", "{\"txid\":\"abc\"}", QStringLiteral("{\"txid\":\"%1\"}").arg(QStringLiteral("zz").repeated(32)),
                                    QStringLiteral("{\"txid\":\"%1\",\"wallet\":[]}").arg(QStringLiteral("ab").repeated(32))};
