@@ -61,7 +61,7 @@ decimal places (`"0.0005"`), never floats. Addresses are checked against the ope
 | `monero.accounts.manage` | `{}`, hand-off | `{}` on arrival | – (the app comes forward) |
 | `monero.wallet.send` | `{ address, amount }`, hand-off | `{}` on arrival | Review, then Send, in the Send tab; nothing comes back |
 | `monero.wallet.review_send` | `{ requestId, exactAmount? }` | `{ requestId, txids }` once broadcast | Send or Cancel on the review sheet |
-| `monero.wallet.receive_address` | `{ wallet?, label?, fresh? }` | `{ address, wallet, network, accountIndex, addressIndex, label }` | which address, and Share, on the share sheet |
+| `monero.wallet.receive_address` | `{ wallet?, label?, fresh?, primary? }` | `{ address, wallet, network, accountIndex, addressIndex, label }` | which address, and Share, on the share sheet |
 | `monero.wallet.tx_key` | `{ txid, wallet? }` | `{ txid, txKey, wallet }` | the password, and Share, on the share sheet |
 
 ### `monero.wallet.unlock { wallet }`
@@ -147,6 +147,8 @@ chosen by default) or one the wallet already has, then **Share address** or **De
 - `label` (string, optional, at most 64 characters, no control characters): what the address is for. The
   sheet shows it, and a new address is labelled with it in the wallet.
 - `fresh` (bool, optional): `true` offers only a new address, made when the person shares.
+- `primary` (bool, optional): `true` offers only the wallet's main address (`addressIndex` 0), the one its keys
+  sign for: no new address, no subaddress. Not together with `fresh` (**bad_request**). For zXMR's reserve.
 - **ok** `{ address, wallet, network, accountIndex: 0, addressIndex, label }`: `address` the Monero address
   (a subaddress, or the primary address for `addressIndex` 0), `wallet` and `network` where it belongs
   (check the network against yours), `label` its label (may be "").
@@ -187,7 +189,7 @@ works for any payment the wallet sent (one made from the Send tab after `monero.
 again after a crash), and a requester whose `review_send` answer was lost can still get the key, since
 it knows the txid. The cost is a second sheet in a pay-and-prove flow.
 
-### For zXMR: pay and prove a deposit, choose a payout address
+### For zXMR: pay and prove a deposit, choose a payout address, choose a reserve account
 
 Pay and prove a deposit (one module of zXMR's makes every call below: the one that prepares the send
 must be the one that hands it over):
@@ -205,6 +207,10 @@ must be the one that hands it over):
    but not provable yet: offer to ask again (the txid is all it needs).
 6. Prove it with `txid` and `txKey` once it is deep enough: `zxmr_module.prove_deposit(deposit, txid,
    reserve, tx_key, "")`, the password left empty. No wallet password crosses zXMR.
+
+Choose a reserve account (an operator's vault): raise `monero.wallet.receive_address { label: "zXMR reserve",
+primary: true }` → ok `{ address, wallet, network, addressIndex: 0, … }`; the reserve is that wallet's main address,
+and `wallet` names the wallet to grant automation on.
 
 Choose a payout address:
 

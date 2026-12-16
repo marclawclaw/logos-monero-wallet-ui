@@ -202,6 +202,8 @@ private:
         QString dispatch, requester, wallet, label, txid;
         ShareKind kind = AddressShare;
         bool fresh = false;
+        // Only the main address (index 0) will do.
+        bool primary = false;
     } m_share;
     QTimer m_shareExpiry;
     // aboutToUnload ran: nothing new starts, and a delivery is answered cancelled. Once the unload is
