@@ -20,7 +20,8 @@
     { "intent": "monero.wallet.send" },
     { "intent": "monero.wallet.review_send" },
     { "intent": "monero.wallet.receive_address" },
-    { "intent": "monero.wallet.tx_key" }
+    { "intent": "monero.wallet.tx_key" },
+    { "intent": "monero.wallet.automate" }
   ],
   "codegen": { "rep": "src/monero_intent_probe.rep" },
   "nix": {

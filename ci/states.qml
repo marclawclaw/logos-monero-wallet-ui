@@ -92,7 +92,7 @@ Item {
         property string secret: ""
         function revealSeed(p) { return secret }
         function revealViewKey(p) { return "" }
-        function closeWallet() {}
+        function closeWallet() { note("closeWallet", []) }
         function createSubaddress(l) {}
         function selectSubaddress(i) {}
         function setReceiveAmount(a) {}
@@ -151,6 +151,28 @@ Item {
         function dismissShare(request) {
             note("dismissShare", [request])
             if (request === JSON.parse(shareJson || "{}").request) shareJson = ""
+        }
+        // A module's request to use a wallet (monero.wallet.automate), as the backend holds it. Approving
+        // answers it and it goes, unless `automateReply` says why not; declining, or a prompt closing with
+        // the wallet not open, answers it too.
+        property string automateJson: ""
+        property string automateReply: ""
+        signal automateRequested(string request)
+        signal automateExpired(string request)
+        function approveAutomate(request, wallet, module, scope, network, held) {
+            note("approveAutomate", [request, wallet, module, scope, network, held])
+            if (automateReply === "") automateJson = ""
+            return automateReply
+        }
+        function declineAutomate(request) {
+            note("declineAutomate", [request])
+            if (request === JSON.parse(automateJson || "{}").request) automateJson = ""
+        }
+        function dismissAutomateOpen(request) {
+            note("dismissAutomateOpen", [request])
+            var held = JSON.parse(automateJson || "{}"), st = JSON.parse(statusJson || "{}")
+            var opened = (st.state === "ready" || st.state === "syncing") && st.wallet === held.wallet
+            if (request === held.request && !opened) automateJson = ""
         }
         // Automation grants, as automation_status() lists them; granting and revoking answer
         // `automationReply` ("" done).
@@ -241,6 +263,19 @@ Item {
         for (var k in o) r[k] = o[k]
         fake.shareJson = JSON.stringify(r)
         fake.shareRequested(r.request)
+    }
+
+    // A module's request to use a wallet, as the backend holds it once it took it.
+    function automateAsk(o) {
+        var r = { request: "m1", requester: "zxmr_backend", wallet: "w", module: "zxmr_module", scope: "duties", purpose: "" }
+        for (var k in o) r[k] = o[k]
+        fake.automateJson = JSON.stringify(r)
+        fake.automateRequested(r.request)
+    }
+    // Every control for input in a sheet, by what it is.
+    function controls(name) {
+        var d = find(view.item, name, 0)
+        return findAll(d.contentItem, function (o) { return /^(LogosTextField|LogosCheckbox|LogosRadioButton|LogosTextArea|LogosSwitch|LogosComboBox)\b/.test(String(o)) }).length
     }
 
     readonly property string onion: "http://abcdefghijklmnopqrstuvwxyz234567abcdefghijklmnopqrstuv.onion:18081"
@@ -1271,6 +1306,172 @@ Item {
             fake.statusJson = JSON.stringify({ state: "no_wallet", activeNetwork: "stagenet" })
             v.selectTab(0)
         },
+        // ---- monero.wallet.automate: a module asks to use a wallet; the backend holds it, the view reviews it ----
+        function (v) {
+            fake.walletsJson = JSON.stringify([{ name: "w", network: "stagenet" }, { name: "savings", network: "stagenet" }])
+            fake.automationJson = JSON.stringify({ supported: true, grants: [] })
+            fake.statusJson = JSON.stringify({ state: "no_wallet", activeNetwork: "stagenet" })
+            scene.automateAsk({ request: "m1", purpose: "Run zXMR's reserve" })
+        },
+        function (v) {
+            expect("its wallet closed: straight to that wallet's password prompt, nothing else opened",
+                   [prop("openWalletSheet", "opened"), prop("openWalletName", "text"), prop("automateAskSheet", "opened"), v.page],
+                   [true, "w", false, 0])
+            expect("...saying who asked, and that nothing is allowed yet", prop("automateAskedLine", "text"),
+                   "zxmr_backend asked to let a module use this wallet. Open it to see what is asked; nothing is allowed yet.")
+            expect("...the Wallets screen says it waits, with Open and Decline", [shown("automateAskWaitsNotice"), shown("automateAskWaitsOpen"),
+                   shown("automateAskWaitsDecline")], [true, true, true])
+            find(v, "openWalletSheet", 0).close()
+        },
+        function (v) {
+            expect("Cancel at the prompt declines it: the backend is told, once, which request",
+                   [fake.count("dismissAutomateOpen"), fake.last("dismissAutomateOpen"), fake.count("declineAutomate"), shown("automateAskWaitsNotice")],
+                   [1, ["dismissAutomateOpen", "m1"], 0, false])
+            scene.automateAsk({ request: "m2", purpose: "Run zXMR's reserve" })
+        },
+        function (v) {
+            expect("another request: the prompt again, once", [prop("openWalletSheet", "opened"), prop("openWalletName", "text")], [true, "w"])
+            // The prompt closes as the wallet opens: that is no decline.
+            scene.walletOpen()
+        },
+        function (v) {},
+        function (v) {
+            expect("opened: the review sheet, and the prompt is gone", [prop("automateAskSheet", "opened"), prop("openWalletSheet", "visible"),
+                   prop("automateAskSheet", "title")], [true, false, "Let a module use this wallet?"])
+            expect("...the backend was told the prompt closed, and left the request to wait; nothing declined", [fake.count("dismissAutomateOpen"), fake.count("declineAutomate")], [2, 0])
+        },
+        function (v) {
+            expect("the review: who asks, as Logos reports it, and which module would get access",
+                   [prop("automateAskValue_requester", "text"), prop("automateAskValue_module", "text"), prop("automateAskHint_requester", "text"),
+                    prop("automateAskHint_module", "text")],
+                   ["zxmr_backend", "zxmr_module", "As Logos reports it: the asking app can't choose this name.",
+                    "The asking app chose this name. Logos doesn't check that the module belongs to it."])
+            expect("...the wallet and network, the purpose as the requester's words, and what it could do",
+                   [prop("automateAskValue_wallet", "text"), prop("automateAskLabel_purpose", "text"), prop("automateAskValue_purpose", "text"),
+                    prop("automateAskValue_scope", "text"), prop("automateAskHint_scope", "text")],
+                   ["w · stagenet", "Why, in the asking app's words (not checked)", "Run zXMR's reserve", "Its duties", v.dutiesWords])
+            expect("...two different names are called out", [shown("automateAskNamesDiffer"), prop("automateAskNamesDiffer", "text").indexOf("Two different names: the app asking is “zxmr_backend” and the access would go to “zxmr_module”.") === 0],
+                   [true, true])
+            expect("...the funds-at-risk warning, above the buttons", [shown("automateAskWarning"), prop("automateAskWarning", "title"),
+                   scene.inOrder(["automateAskWarning", "automateAskApprove"])], [true, "This wallet's funds are at risk", "in order"])
+            expect("...read-only: no text field, radio, switch or checkbox to fill", scene.controls("automateAskSheet"), 0)
+            expect("...two buttons: Decline, and an explicit approve", [prop("automateAskDecline", "text"), prop("automateAskApprove", "text"),
+                   prop("automateAskApprove", "enabled"), shown("automateAskSwitch")], ["Decline", "Allow, and make it hot", true, false])
+            expect("...nothing was approved by showing it", [fake.count("approveAutomate"), fake.count("declineAutomate")], [0, 0])
+            click("automateAskApprove")
+        },
+        function (v) {},
+        function (v) {
+            expect("approving sends back exactly what the sheet showed: wallet, module, scope, network, and what is held",
+                   fake.last("approveAutomate"), ["approveAutomate", "m2", "w", "zxmr_module", "duties", "stagenet", ""])
+            expect("...answered: the sheet goes, declining nothing", [prop("automateAskSheet", "visible"), fake.count("declineAutomate")], [false, 0])
+            scene.automateAsk({ request: "m3", requester: "zxmr_module", scope: "duties+payouts" })
+        },
+        function (v) {
+            expect("the same name twice: no warning about two names", shown("automateAskNamesDiffer"), false)
+            expect("...no purpose given, none shown", shown("automateAskValue_purpose"), false)
+            expect("...payouts said plainly, in the warning too", [prop("automateAskValue_scope", "text"), prop("automateAskHint_scope", "text"),
+                   prop("automateAskWarning", "message").indexOf("and sends payments out of it") > 0], ["Its duties and its payouts", v.payoutsWords, true])
+            click("automateAskDecline")
+        },
+        function (v) {},
+        function (v) {
+            expect("Decline answers it", [fake.last("declineAutomate"), prop("automateAskSheet", "visible"), fake.count("approveAutomate")],
+                   [["declineAutomate", "m3"], false, 1])
+            scene.automateAsk({ request: "m4" })
+        },
+        function (v) {
+            find(v, "automateAskSheet", 0).close()
+        },
+        function (v) {
+            expect("dismissing it (Escape, or outside) declines it", [fake.last("declineAutomate"), fake.count("declineAutomate"), fake.count("approveAutomate")],
+                   [["declineAutomate", "m4"], 2, 1])
+            // The module already holds exactly this.
+            fake.automationJson = JSON.stringify({ supported: true, grants: [{ wallet: "w", module: "zxmr_module", scope: "duties", grantedAt: 1765500000, hot: true, open: true }] })
+            scene.automateAsk({ request: "m5", scope: "duties" })
+        },
+        function (v) {
+            expect("a grant already held exactly: said, and the button confirms", [prop("automateAskHeldLine", "text"), prop("automateAskApprove", "text")],
+                   ["“zxmr_module” already has exactly this on this wallet. Nothing changes; confirming only tells the asking app.", "Confirm"])
+            click("automateAskApprove")
+        },
+        function (v) {},
+        function (v) {
+            expect("...the backend is told what is held", fake.last("approveAutomate"), ["approveAutomate", "m5", "w", "zxmr_module", "duties", "stagenet", "duties"])
+            scene.automateAsk({ request: "m6", scope: "duties+payouts" })
+        },
+        function (v) {
+            expect("a different scope: what changes", [prop("automateAskHeldLine", "text"), prop("automateAskApprove", "text")],
+                   ["“zxmr_module” already uses this wallet for its duties. Allowing this changes it to its duties and its payouts.", "Allow this change"])
+            fake.automateReply = "what this module holds changed while you looked: check it again"
+            click("automateAskApprove")
+        },
+        function (v) {},
+        function (v) {
+            expect("a refusal the person can fix leaves the request and its sheet, saying why",
+                   [prop("automateAskSheet", "opened"), prop("automateAskError", "text"), prop("automateAskApprove", "enabled")],
+                   [true, "What this module holds changed while you looked: check it again", true])
+            fake.automateReply = ""
+            find(v, "automateAskSheet", 0).close()
+        },
+        function (v) {
+            expect("declined", fake.last("declineAutomate"), ["declineAutomate", "m6"])
+            fake.automationJson = JSON.stringify({ supported: true, grants: [] })
+            // Another wallet is open than the one asked for.
+            scene.automateAsk({ request: "m7", wallet: "savings" })
+        },
+        function (v) {
+            expect("another wallet open: said plainly, with one step to switch", [prop("automateAskSheet", "opened"), prop("automateAskSheet", "title"),
+                   prop("automateAskOtherLine", "text"), prop("automateAskSwitch", "text"), shown("automateAskApprove"), shown("automateAskValue_module")],
+                   [true, "Switch wallet?", "It asks about the wallet “savings”, and “w” is open. Switching closes “w”, asks for the password of “savings”, then shows you what is asked. Nothing is allowed yet.",
+                    "Switch wallet", false, false])
+            expect("...who asks is still said", prop("automateAskValue_requester", "text"), "zxmr_backend")
+            click("automateAskSwitch")
+        },
+        function (v) {
+            expect("Switch closes the open wallet, and answers nothing", [fake.count("closeWallet"), fake.count("declineAutomate")], [1, 3])
+            fake.statusJson = JSON.stringify({ state: "no_wallet", activeNetwork: "stagenet" })
+        },
+        function (v) {},
+        function (v) {
+            expect("closed: the sheet goes without declining, and the named wallet's prompt comes up",
+                   [prop("automateAskSheet", "visible"), fake.count("declineAutomate"), prop("openWalletSheet", "opened"), prop("openWalletName", "text")],
+                   [false, 3, true, "savings"])
+            scene.walletOpen({ wallet: "savings" })
+        },
+        function (v) {},
+        function (v) {
+            expect("opened: the review of that wallet", [prop("automateAskSheet", "opened"), prop("automateAskValue_wallet", "text"), shown("automateAskApprove")],
+                   [true, "savings · stagenet", true])
+            // The network turns out to be mainnet.
+            scene.walletOpen({ wallet: "savings", network: "mainnet" })
+        },
+        function (v) {},
+        function (v) {
+            expect("a wallet on mainnet: said, and nothing to approve", [shown("automateAskMainnet"), prop("automateAskApprove", "enabled")], [true, false])
+            scene.walletOpen({ wallet: "savings" })
+        },
+        function (v) {},
+        function (v) {
+            // intents_module gives up on it (10 minutes): the backend says so, then lets it go.
+            fake.automateJson = ""
+            fake.automateExpired("m7")
+        },
+        function (v) {},
+        function (v) {
+            expect("a request intents_module gave up on leaves the screen, declining nothing", [prop("automateAskSheet", "visible"), fake.count("declineAutomate")], [false, 3])
+            scene.automateAsk({ request: "m8", wallet: "savings" })
+        },
+        function (v) {
+            expect("a wallet already open: straight to the review", prop("automateAskSheet", "opened"), true)
+            // Answered elsewhere (or the app closing): the sheet goes.
+            fake.automateJson = ""
+        },
+        function (v) {},
+        function (v) {
+            expect("a request the backend no longer holds takes its sheet away, declining nothing", [prop("automateAskSheet", "visible"), fake.count("declineAutomate")], [false, 3])
+            fake.statusJson = JSON.stringify({ state: "no_wallet", activeNetwork: "stagenet" })
+        },
         // ---- the same intents through intents_module: the backend answers, the view shows ----
         function (v) {
             fake.unlockWallet = "asked-for"; fake.unlockRequest = "d1"
@@ -1452,7 +1653,20 @@ Item {
         function (v) { scene.sheetCheck("secretsSheet", true); scene.shareAsk({ request: "p1", label: "zXMR redemption 4" }) },
         function (v) { scene.sheetCheck("shareSheet", true); scene.shareAsk({ request: "p2", kind: "txKey", txid: "1a".repeat(32) }) },
         function (v) { scene.sheetCheck("shareSheet", true); fake.shareJson = ""; find(v, "automateSheet", 0).open() },
-        function (v) { scene.sheetCheck("automateSheet", true) },
+        function (v) {
+            scene.sheetCheck("automateSheet", true)
+            scene.automateAsk({ request: "p5", requester: "a_requester_with_a_long_name_that_has_no_break_in_it_at_all_60", wallet: "w",
+                                module: "a_module_with_a_long_name_that_has_no_break_in_it_at_all_to_wrap_x", scope: "duties+payouts",
+                                purpose: "A purpose in the requester's words, long enough to wrap over several lines on a phone, with a_very_long_unbroken_word_" + "x".repeat(60) })
+        },
+        function (v) {
+            expect("the review at a phone's width: a sheet with its warning and both buttons", [prop("automateAskSheet", "visible"), shown("automateAskWarning"),
+                   shown("automateAskApprove"), shown("automateAskDecline")], [true, true, true, true])
+            scene.sheetCheck("automateAskSheet", true)
+        },
+        function (v) { fake.automateJson = ""; fake.statusJson = JSON.stringify({ state: "ready", wallet: "another-wallet-with-a-long-name-for-the-shop", network: "stagenet" }) },
+        function (v) { scene.automateAsk({ request: "p6", wallet: "a-wallet-with-a-long-name-for-the-shop-till" }) },
+        function (v) { scene.sheetCheck("automateAskSheet", true); fake.automateJson = ""; scene.walletOpen() },
         // ---- a desktop's width again: dialogs in place, the menu a dropdown ----
         function (v) { scene.width = 1280 },
         function (v) {},
@@ -1480,6 +1694,22 @@ Item {
         function (v) {
             expect("the tab closing answers it, as Cancel does", [fake.count("dismissUnlock") - scene.dismisses, fake.last("dismissUnlock")],
                    [1, ["dismissUnlock", "d9"]])
+            fake.unlockWallet = ""; fake.unlockRequest = ""
+            view.active = true
+        },
+        // The same for a module's request on its review sheet.
+        function (v) {
+            scene.walletOpen()
+            scene.automateAsk({ request: "m9" })
+        },
+        function (v) {
+            expect("a request for automation on its review sheet", [prop("automateAskSheet", "opened"), v.automateAskRequest], [true, "m9"])
+            scene.dismisses = fake.count("declineAutomate")
+            view.active = false
+        },
+        function (v) {
+            expect("the tab closing declines it, as Decline does", [fake.count("declineAutomate") - scene.dismisses, fake.last("declineAutomate")],
+                   [1, ["declineAutomate", "m9"]])
         }
     ]
     property int dismisses: 0

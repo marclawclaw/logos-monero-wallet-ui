@@ -17,3 +17,4 @@ Dogfooded on Basecamp 0.4.0-rc.3, stagenet, 2026-11-30, and compared with the wa
 - [ADR-0013: One error, one place](0013-one-error-one-place.md)
 - [ADR-0014: Change password and the recovery phrase in sheets](0014-wallet-actions-in-sheets.md)
 - [ADR-0015: Forget a wallet, behind a warning](0015-forget-a-wallet.md)
+- [ADR-0016: A module asks to use a wallet: `monero.wallet.automate`](0016-automate-intent.md)

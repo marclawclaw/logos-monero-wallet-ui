@@ -39,6 +39,7 @@ const QString kSend = QStringLiteral("monero.wallet.send");
 const QString kReview = QStringLiteral("monero.wallet.review_send");
 const QString kReceive = QStringLiteral("monero.wallet.receive_address");
 const QString kTxKey = QStringLiteral("monero.wallet.tx_key");
+const QString kAutomate = QStringLiteral("monero.wallet.automate");
 // The typed client of the monero_wallet_backend this app is built against.
 using WalletBackendClient = std::decay_t<decltype(std::declval<LogosModules &>().monero_wallet_backend)>;
 // An answer whose call failed is sent this many times in all, the wait between growing by this.
@@ -140,6 +141,17 @@ void MoneroWalletUiBackend::onContextReady() {
                           << "dropped: intents_module gave up on it";
         emit shareExpired(dispatch);
         clearShare();
+        released(dispatch);
+    });
+    // intents_module has given up on the automate request on screen: nobody waits for its answer any more.
+    // Not while a grant is going out: that one is answered with how it went.
+    m_automateExpiry.setSingleShot(true);
+    QObject::connect(&m_automateExpiry, &QTimer::timeout, [this] {
+        const QString dispatch = m_automate.dispatch;
+        if (dispatch.isEmpty() || m_granting) return;
+        qInfo().noquote() << "monero_wallet_ui:" << kAutomate << "dropped: intents_module gave up on it";
+        emit automateExpired(dispatch);
+        clearAutomate();
         released(dispatch);
     });
     // Subscribe first, then reconcile; never call out synchronously from an event callback
@@ -848,7 +860,7 @@ QString MoneroWalletUiBackend::formatXmr(QString atomic) {
 }
 
 // ---- intents delivered through intents_module ---------------------------------------------
-// The only way this app's four intents are answered: the view answers none. Taken at once, acted
+// The only way this app's intents are answered: the view answers none. Taken at once, acted
 // on after this call returns.
 
 QString MoneroWalletUiBackend::deliver(const QString &dispatch, const QString &intent,
@@ -873,6 +885,8 @@ QString MoneroWalletUiBackend::deliver(const QString &dispatch, const QString &i
         take = [this, dispatch, params, requester] { takeShare(AddressShare, dispatch, params, requester); };
     } else if (intent == kTxKey) {
         take = [this, dispatch, params, requester] { takeShare(TxKeyShare, dispatch, params, requester); };
+    } else if (intent == kAutomate) {
+        take = [this, dispatch, params, requester] { takeAutomate(dispatch, params, requester); };
     } else {
         return QStringLiteral("{\"ok\":false}");
     }
@@ -1117,8 +1131,8 @@ void MoneroWalletUiBackend::takeShare(ShareKind kind, const QString &dispatch, c
             return;
         }
     }
-    if (!m_share.dispatch.isEmpty()) {
-        qInfo().noquote() << "monero_wallet_ui:" << intent << "for" << requester << "refused: another request to share waits";
+    if (!m_share.dispatch.isEmpty() || !m_automate.dispatch.isEmpty()) {
+        qInfo().noquote() << "monero_wallet_ui:" << intent << "for" << requester << "refused: another request waits for the person";
         respondIntent(intent, dispatch, false, {}, QStringLiteral("busy"));
         return;
     }
@@ -1237,6 +1251,213 @@ void MoneroWalletUiBackend::clearShare() {
     m_share = Share();
     m_shareExpiry.stop();
     setShareJson({});
+}
+
+// ---- monero.wallet.automate ------------------------------------------------------------------------
+// A module asks the person to let it use one wallet (testnet only). The request is held on a review sheet
+// that shows what Logos says about who asks and what was asked; nothing is granted until approveAutomate,
+// which grants exactly what that sheet showed. One waits at a time. With the wallet closed, or another
+// open, the view takes the person to its password prompt first; intents_module gives up after 10 minutes.
+
+void MoneroWalletUiBackend::takeAutomate(const QString &dispatch, const QJsonObject &params, const QString &requester) {
+    auto refuse = [&](const char *why) {
+        qInfo().noquote() << "monero_wallet_ui:" << kAutomate << "for" << requester << "is a bad request:" << why;
+        respondIntent(kAutomate, dispatch, false, {}, QStringLiteral("bad_request"));
+    };
+    auto fail = [&](const QString &why) {
+        qInfo().noquote() << "monero_wallet_ui:" << kAutomate << "for" << requester << "refused:" << why;
+        respondIntent(kAutomate, dispatch, false, {}, why);
+    };
+    // Control characters, and the format ones (zero-width, bidirectional) and line and paragraph
+    // separators that make a line read as another than it is.
+    static const QRegularExpression control(QStringLiteral("[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}]"),
+                                            QRegularExpression::UseUnicodePropertiesOption);
+    static const QRegularExpression moduleName(QRegularExpression::anchoredPattern(QStringLiteral("[a-z][a-z0-9_]{0,63}")));
+    // Strings exactly as given: what is shown is what is granted.
+    if (!params.value("wallet").isString()) return refuse("wallet is not a string");
+    if (!params.value("module").isString()) return refuse("module is not a string");
+    if (!params.value("scope").isString()) return refuse("scope is not a string");
+    const QString wallet = params.value("wallet").toString();
+    const QString module = params.value("module").toString();
+    const QString scope = params.value("scope").toString();
+    if (wallet.isEmpty() || wallet.size() > 256 || wallet.contains(control)) return refuse("wallet");
+    if (!moduleName.match(module).hasMatch()) return refuse("module is not a module name");
+    if (scope != QLatin1String("duties") && scope != QLatin1String("duties+payouts")) return refuse("scope");
+    QString purpose;
+    if (params.contains("purpose")) {
+        if (!params.value("purpose").isString()) return refuse("purpose is not a string");
+        purpose = params.value("purpose").toString().trimmed();
+        if (purpose.toUcs4().size() > 256 || purpose.contains(control)) return refuse("purpose");
+    }
+    if constexpr (!canAutomate<WalletBackendClient>) {
+        fail(QStringLiteral("this wallet's backend cannot automate a wallet"));
+        return;
+    }
+    if (!m_automate.dispatch.isEmpty() || !m_share.dispatch.isEmpty() || !m_unlocks.shownDispatch().empty()) {
+        fail(QStringLiteral("busy"));
+        return;
+    }
+    loadStatus();
+    if (m_unloading) { respondIntent(kAutomate, dispatch, false, {}, QStringLiteral("cancelled")); return; }
+    const QJsonObject st = parse(statusJson());
+    const QString state = st.value("state").toString();
+    const bool open = state == QLatin1String("ready") || state == QLatin1String("syncing");
+    // The network the wallet is on: the open one's, else the registry's, which for a wallet never opened
+    // is the network the open will use (the active one).
+    QString network;
+    if (open && st.value("wallet").toString() == wallet) {
+        network = st.value("network").toString();
+    } else {
+        const QString r = modules().monero_wallet_backend.list_wallets();
+        if (m_unloading) { respondIntent(kAutomate, dispatch, false, {}, QStringLiteral("cancelled")); return; }
+        const QJsonObject o = parse(r);
+        if (!o.value("ok").toBool()) { fail(QStringLiteral("the wallet backend did not answer")); return; }
+        bool known = false;
+        for (const QJsonValue &v : o.value("wallets").toArray()) {
+            const QJsonObject w = v.toObject();
+            if (w.value("name").toString() != wallet) continue;
+            known = true;
+            network = w.value("network").toString();
+        }
+        if (!known) return refuse("no such wallet");
+        if (network.isEmpty()) network = st.value("activeNetwork").toString();
+        if (network.isEmpty()) network = parse(networksJson()).value("active").toString();
+    }
+    if (network == QLatin1String("mainnet")) return refuse("automation is for test networks only");
+    if (network.isEmpty()) { fail(QStringLiteral("the wallet's network is not known")); return; }
+    // What the module holds now, for the sheet to show.
+    loadAutomation();
+    if (m_unloading) { respondIntent(kAutomate, dispatch, false, {}, QStringLiteral("cancelled")); return; }
+    // Taken while this ran.
+    if (!m_automate.dispatch.isEmpty() || !m_share.dispatch.isEmpty() || !m_unlocks.shownDispatch().empty()) {
+        fail(QStringLiteral("busy"));
+        return;
+    }
+    m_automate = Automate{dispatch, requester, wallet, module, scope, purpose};
+    setAutomateJson(compact(QJsonObject{{"request", dispatch}, {"requester", requester}, {"wallet", wallet},
+                                        {"module", module}, {"scope", scope}, {"purpose", purpose}}));
+    m_automateExpiry.start(int(UnlockBook::kBrokerDeadlineMs));
+    qInfo().noquote() << "monero_wallet_ui:" << kAutomate << "for" << requester << "is on screen: module" << module
+                      << "on" << wallet << "(" + scope + ")";
+    emit automateRequested(dispatch);
+}
+
+// Grants exactly what the review sheet showed, if the open wallet, its network and what the module holds
+// are still that. A refusal that the person can't fix leaves the request waiting; one that ends it
+// answers the requester, and says why on the page.
+QString MoneroWalletUiBackend::approveAutomate(QString request, QString wallet, QString module, QString scope,
+                                               QString network, QString held) {
+    if (closing("granting automation")) return QStringLiteral("the app is closing");
+    const QString gone = QStringLiteral("this request is no longer waiting");
+    if (request.isEmpty() || request != m_automate.dispatch) return gone;
+    // The close of an answer already out for this request, or a second press.
+    if (m_granting) return QStringLiteral("this is being granted");
+    if (wallet != m_automate.wallet || module != m_automate.module || scope != m_automate.scope)
+        return QStringLiteral("this is not what was asked");
+    auto end = [&](const QString &answer, const QString &why) {
+        qInfo().noquote() << "monero_wallet_ui:" << kAutomate << "refused:" << why;
+        say(QStringLiteral("automation: ") + why);  // the sheet goes with the request
+        answerAutomate(false, {}, answer);
+        return why;
+    };
+    if constexpr (!canAutomate<WalletBackendClient>) {
+        return end(QStringLiteral("failed"), QStringLiteral("this wallet's backend cannot automate a wallet"));
+    }
+    loadStatus();
+    if (m_unloading) return QStringLiteral("the app is closing");
+    if (request != m_automate.dispatch) return gone;
+    const QJsonObject st = parse(statusJson());
+    const QString state = st.value("state").toString();
+    if (state != QLatin1String("ready") && state != QLatin1String("syncing")) return QStringLiteral("no wallet is open");
+    if (st.value("wallet").toString() != m_automate.wallet) return QStringLiteral("another wallet is open");
+    const QString openNetwork = st.value("network").toString();
+    if (openNetwork == QLatin1String("mainnet"))
+        return end(QStringLiteral("bad_request"), QStringLiteral("automation is for test networks only"));
+    if (openNetwork.isEmpty() || openNetwork != network) return QStringLiteral("the wallet's network is not the one shown");
+    // What the module holds now, read again: the sheet may have shown it a moment ago.
+    const QJsonObject status = parse(automation::status(modules().monero_wallet_backend));
+    if (m_unloading) return QStringLiteral("the app is closing");
+    if (request != m_automate.dispatch) return gone;
+    if (!status.value("ok").toBool() || !status.value("grants").isArray()) return QStringLiteral("the wallet backend did not answer");
+    QString holds;
+    double expiresAt = 0;
+    for (const QJsonValue &v : status.value("grants").toArray()) {
+        const QJsonObject g = v.toObject();
+        if (g.value("wallet").toString() != m_automate.wallet || g.value("module").toString() != m_automate.module) continue;
+        holds = g.value("scope").toString();
+        expiresAt = g.value("expiresAt").toDouble(0);
+    }
+    if (holds != held) {
+        loadAutomation();
+        return QStringLiteral("what this module holds changed while you looked: check it again");
+    }
+    const QJsonObject done{{"wallet", m_automate.wallet}, {"module", m_automate.module}, {"scope", m_automate.scope},
+                           {"network", openNetwork}};
+    if (holds == scope) {
+        // Exactly this is held: nothing to change, and nothing re-granted (that would drop an end time).
+        qInfo().noquote() << "monero_wallet_ui:" << kAutomate << "confirmed: already granted";
+        answerAutomate(true, done, {});
+        return {};
+    }
+    QJsonObject doc{{"wallet", m_automate.wallet}, {"module", m_automate.module}, {"scope", m_automate.scope}};
+    // A change of scope keeps the end the grant already has, never lifts it.
+    if (expiresAt > 0) doc.insert("expiresAt", expiresAt);
+    // The unload waits for this answer, rather than saying cancelled for a grant that went through.
+    m_granting = true;
+    const QString reply = automation::grant(modules().monero_wallet_backend, compact(doc));
+    m_granting = false;
+    const QJsonObject g = parse(reply);
+    if (!g.value("ok").toBool()) {
+        QString e = g.value("error").toString();
+        if (e.isEmpty()) e = QStringLiteral("the wallet backend did not answer, so this may have been granted: check Settings");
+        loadAutomation();
+        return end(QStringLiteral("failed"), e);
+    }
+    // The answer says what the backend recorded; only that exactly is reported as granted.
+    const QJsonObject granted = g.value("grant").toObject();
+    if (granted.value("wallet").toString() != m_automate.wallet || granted.value("module").toString() != m_automate.module
+        || granted.value("scope").toString() != m_automate.scope) {
+        loadAutomation();
+        return end(QStringLiteral("failed"), QStringLiteral("the wallet backend did not confirm what was shown: check Settings"));
+    }
+    qInfo().noquote() << "monero_wallet_ui: automation granted to" << m_automate.module << "on" << m_automate.wallet
+                      << "(" + m_automate.scope + ")";
+    loadAutomation();
+    answerAutomate(true, done, {});
+    return {};
+}
+
+void MoneroWalletUiBackend::declineAutomate(QString request) {
+    if (request.isEmpty() || request != m_automate.dispatch || m_granting) return;
+    qInfo().noquote() << "monero_wallet_ui:" << kAutomate << "declined";
+    answerAutomate(false, {}, QStringLiteral("cancelled"));
+}
+
+// The prompt for the wallet's password went away. It also goes away when the wallet opened.
+void MoneroWalletUiBackend::dismissAutomateOpen(QString request) {
+    if (request.isEmpty() || request != m_automate.dispatch || m_granting) return;
+    // An open running for the wallet asked for is the prompt's answer; one for another wallet is not.
+    if (m_pendingKind == QLatin1String("open") && !pendingJobId().isEmpty() && m_pendingName == m_automate.wallet) return;
+    loadStatus();
+    if (m_unloading || request != m_automate.dispatch) return;
+    const QJsonObject st = parse(statusJson());
+    const QString state = st.value("state").toString();
+    if ((state == QLatin1String("ready") || state == QLatin1String("syncing")) && st.value("wallet").toString() == m_automate.wallet) return;
+    qInfo().noquote() << "monero_wallet_ui:" << kAutomate << "declined at the password prompt";
+    answerAutomate(false, {}, QStringLiteral("cancelled"));
+}
+
+void MoneroWalletUiBackend::answerAutomate(bool ok, const QJsonObject &data, const QString &error) {
+    const QString dispatch = m_automate.dispatch;
+    if (dispatch.isEmpty()) return;
+    clearAutomate();
+    respondIntent(kAutomate, dispatch, ok, ok ? compact(data) : QString(), error);
+}
+
+void MoneroWalletUiBackend::clearAutomate() {
+    m_automate = Automate();
+    m_automateExpiry.stop();
+    setAutomateJson({});
 }
 
 // Why a preview isn't what an exact review asked for: one transaction, paying exactly m_reviewExact to
@@ -1470,6 +1691,12 @@ LogosShutdown MoneroWalletUiBackend::aboutToUnload() {
         answerShare(false, {}, QStringLiteral("cancelled"));
     }
     m_shareExpiry.stop();
+    // A request for automation on screen was never agreed to; one being granted is answered with how it went.
+    if (!m_automate.dispatch.isEmpty() && !m_granting) {
+        qInfo().noquote() << "monero_wallet_ui:" << kAutomate << "answered cancelled as the app closes";
+        answerAutomate(false, {}, QStringLiteral("cancelled"));
+    }
+    m_automateExpiry.stop();
     const QString id = sendRequestId();
     const QString state = parse(sendStatusJson()).value("state").toString();
     const bool undecided = !id.isEmpty() && m_confirmed != id
