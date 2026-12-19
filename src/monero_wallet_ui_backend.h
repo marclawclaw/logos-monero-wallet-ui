@@ -67,6 +67,10 @@ public:
     QString shareAddress(QString request, int index) override;
     QString shareTxKey(QString request, QString password) override;
     void dismissShare(QString request) override;
+    QString approveAutomate(QString request, QString wallet, QString module, QString scope, QString network,
+                            QString held) override;
+    void declineAutomate(QString request) override;
+    void dismissAutomateOpen(QString request) override;
     /// intents_module's delivery, through the generated glue, which takes it from intents_module
     /// only. The hand-offs are answered on arrival; monero.wallet.unlock once an open settles, other
     /// than on a wrong password; monero.wallet.review_send once the send settles. Each is answered
@@ -128,6 +132,12 @@ private:
     // Answers the share on screen and takes it off.
     void answerShare(bool ok, const QJsonObject &data, const QString &error);
     void clearShare();
+    // monero.wallet.automate: one request at a time, held for the person (automateJson) until they
+    // approve or decline, or intents_module gives up on it. Granting happens only in approveAutomate.
+    void takeAutomate(const QString &dispatch, const QJsonObject &params, const QString &requester);
+    // Answers the automate request on screen and takes it off.
+    void answerAutomate(bool ok, const QJsonObject &data, const QString &error);
+    void clearAutomate();
     void sendForgotten(const QString &error);
     // The delivery's answer. It stays held (m_held) until the answer's call has answered.
     void respondIntent(const QString &intent, const QString &dispatch, bool ok, const QString &dataJson,
@@ -206,6 +216,14 @@ private:
         bool primary = false;
     } m_share;
     QTimer m_shareExpiry;
+    // The monero.wallet.automate request on screen: its delivery ("" when none waits), who Logos says
+    // asked, and what it asked.
+    struct Automate {
+        QString dispatch, requester, wallet, module, scope, purpose;
+    } m_automate;
+    QTimer m_automateExpiry;
+    // An approved grant is out at monero_wallet_backend.
+    bool m_granting = false;
     // aboutToUnload ran: nothing new starts, and a delivery is answered cancelled. Once the unload is
     // done (unloadFinished() called once, or Synchronous returned), a delivery is refused.
     bool m_unloading = false;

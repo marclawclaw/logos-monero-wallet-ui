@@ -114,6 +114,61 @@ Item {
         return "It isn't in this wallet's activity."
     }
 
+    // ---- monero.wallet.automate: a module asks to use ONE wallet (testnet only) ----
+    // The backend holds the request (automateJson) until the person approves or declines on the review
+    // sheet, and grants exactly what that sheet shows. Where the person goes depends on the wallet it names:
+    // open, the review; another open, a sheet offering to switch; closed, its password prompt first.
+    readonly property var automateAsk: ready ? j(backend.automateJson, "{}") : ({})
+    readonly property string automateAskRequest: automateAsk.request || ""
+    // "" none waits; "review" its wallet is open; "other" another is; "open" none is, so it is opened first.
+    readonly property string automateAskStage: automateAskRequest === "" ? "" : !walletOpen ? "open"
+                                               : status.wallet === automateAsk.wallet ? "review" : "other"
+    // What the module holds on that wallet now ("" nothing), as the sheet shows it and the backend checks it.
+    readonly property string automateAskHeld: {
+        var gs = root.automationGrants
+        for (var i = 0; i < gs.length; i++)
+            if (gs[i].wallet === root.automateAsk.wallet && gs[i].module === root.automateAsk.module) return gs[i].scope || ""
+        return ""
+    }
+    readonly property string automateAskScopeTitle: root.automateAsk.scope === "duties+payouts" ? "Its duties and its payouts" : "Its duties"
+    property string automateAskError: ""
+    property bool automateAskSending: false
+    // The request whose wallet's password prompt was offered, once; and the one the prompt now on screen is for.
+    property string automateAskOpenOffered: ""
+    property string automateAskOpenFor: ""
+    onAutomateAskStageChanged: Qt.callLater(root.showAutomateAsk)
+    onAutomateAskRequestChanged: Qt.callLater(root.showAutomateAsk)
+    onBusyChanged: Qt.callLater(root.showAutomateAsk)
+    function openForAutomateAsk() {
+        root.automateAskOpenOffered = root.automateAskRequest
+        root.automateAskOpenFor = root.automateAskRequest
+        root.openWalletNamed(root.automateAsk.wallet)
+    }
+    function showAutomateAsk() {
+        var stage = root.automateAskStage
+        if (stage === "") { if (automateAskSheet.opened) automateAskSheet.close(); return }
+        if (stage === "open") {
+            if (automateAskSheet.opened) automateAskSheet.close()
+            // Straight to the wallet's password prompt, once; Cancel there declines, and the Wallets screen says it waits.
+            if (root.automateAskOpenOffered !== root.automateAskRequest && !openWalletSheet.opened && root.sheetJob === "" && !root.busy)
+                root.openForAutomateAsk()
+            return
+        }
+        if (!automateAskSheet.opened) { root.automateAskError = ""; automateAskSheet.open() }
+    }
+    // Only what the sheet shows is sent back, and the backend grants only if that is still true.
+    function approveAutomateAsk() {
+        var req = root.automateAskRequest, a = root.automateAsk
+        root.automateAskError = ""
+        root.automateAskSending = true
+        logos.watch(backend.approveAutomate(req, root.status.wallet || "", a.module || "", a.scope || "", root.displayedNetwork, root.automateAskHeld),
+                    function (e) {
+                        root.automateAskSending = false
+                        if (e && req === root.automateAskRequest) root.automateAskError = root.friendlyError(e)
+                    },
+                    function () { root.automateAskSending = false; root.automateAskError = "The wallet backend did not answer." })
+    }
+
     // ---- automation (testnet only): a module using ONE wallet, while it is open, with no one confirming ----
     // monero_wallet_backend's grants. A wallet with one is HOT: badged on its card, in the title and
     // under it on every tab while open, each with Revoke. Granted only on the wallet the person unlocked.
@@ -265,6 +320,9 @@ Item {
         }
         function onAccountsManageRequested() { if (root.walletOpen) root.selectTab(4) }
         function onReviewRequested() { root.selectTab(1) }
+        function onAutomateRequested(request) { Qt.callLater(root.showAutomateAsk) }
+        // intents_module gave up on it: the request leaves, and the sheet with it.
+        function onAutomateExpired(request) { Qt.callLater(root.showAutomateAsk) }
         function onShareRequested(request) { Qt.callLater(root.showShare) }
         // intents_module gave up on it: the request leaves, and the sheet with it.
         function onShareExpired(request) { Qt.callLater(root.showShare) }
@@ -275,6 +333,9 @@ Item {
         if (root.ready && root.backendUnlockRequest !== "") backend.dismissUnlock(root.backendUnlockRequest)
         // The share sheet too, as its Decline does.
         if (root.ready && root.shareRequest !== "" && shareSheet.opened) backend.dismissShare(root.shareRequest)
+        // And the request for automation, on its review sheet or at its wallet's password prompt.
+        if (root.ready && root.automateAskRequest !== "" && (automateAskSheet.opened || root.automateAskOpenFor === root.automateAskRequest))
+            backend.declineAutomate(root.automateAskRequest)
     }
     // Also when the view comes up after the request arrived.
     onBackendUnlockChanged: {
@@ -438,7 +499,7 @@ Item {
     property string sheetError: ""
     readonly property bool anySheetOpen: openWalletSheet.opened || createSheet.opened || seedSheet.opened
                                          || keysSheet.opened || addWalletSheet.opened || nodeSheet.opened || manageAddressesSheet.opened
-                                         || passwordSheet.opened || secretsSheet.opened || forgetSheet.opened || shareSheet.opened || automateSheet.opened
+                                         || passwordSheet.opened || secretsSheet.opened || forgetSheet.opened || shareSheet.opened || automateSheet.opened || automateAskSheet.opened
     function friendlyError(e) {
         var t = String(e || "").replace(/^(open|create|restore|status|registry|change password|reveal seed|reveal view key|forget)\s*:\s*/i, "").trim()
         if (/invalid password|wrong password/i.test(t)) return "Wrong password. Try again."
@@ -1269,6 +1330,21 @@ Item {
                     LogosButton { objectName: "shareWaitsOpen"; visible: !!root.backendShare.wallet; text: "Open"
                                   onClicked: root.openWalletNamed(root.backendShare.wallet) },
                     LogosButton { objectName: "shareWaitsDecline"; text: "Decline"; onClicked: backend.dismissShare(root.shareRequest) }
+                ]
+            }
+
+            // A module asked to use a wallet that is not open: opening it comes first, then the review.
+            LogosNotice {
+                objectName: "automateAskWaitsNotice"
+                Layout.fillWidth: true
+                severity: LogosNotice.Warning
+                shown: root.automateAskStage === "open"
+                title: "A module asked to use a wallet"
+                message: (root.automateAsk.requester || "Another app") + " asks to let " + (root.automateAsk.module || "a module")
+                         + " use the wallet “" + (root.automateAsk.wallet || "") + "”. Open it to see what is asked; nothing is allowed until you do."
+                actions: [
+                    LogosButton { objectName: "automateAskWaitsOpen"; text: "Open"; enabled: root.ready && !root.busy; onClicked: root.openForAutomateAsk() },
+                    LogosButton { objectName: "automateAskWaitsDecline"; text: "Decline"; onClicked: backend.declineAutomate(root.automateAskRequest) }
                 ]
             }
 
@@ -2177,9 +2253,17 @@ Item {
             openPw.text = ""; root.openTarget = ""; root.sheetError = ""; if (root.sheetJob === "open") root.sheetJob = ""
             // Through intents_module the backend waits on the person: closed without an open is a no.
             if (root.backendUnlockRequest !== "") backend.dismissUnlock(root.backendUnlockRequest)
+            // The same for a module's request to use this wallet: closed with no open sent is a no, and the
+            // backend leaves it waiting if the wallet opened (the sheet closes then too).
+            var asked = root.automateAskOpenFor
+            root.automateAskOpenFor = ""
+            if (asked !== "" && asked === root.automateAskRequest) backend.dismissAutomateOpen(asked)
         }
         body: ColumnLayout {
             spacing: Theme.spacing.small
+            LogosText { objectName: "automateAskedLine"; visible: root.automateAskOpenFor !== "" && root.automateAskOpenFor === root.automateAskRequest
+                        textFormat: Text.PlainText; wrapMode: Text.Wrap; Layout.fillWidth: true; Layout.preferredWidth: 1
+                        text: (root.automateAsk.requester || "Another app") + " asked to let a module use this wallet. Open it to see what is asked; nothing is allowed yet." }
             LogosText { objectName: "unlockAskedLine"; visible: root.unlockPending; wrapMode: Text.Wrap; Layout.fillWidth: true; Layout.preferredWidth: 1
                         text: "Another app asked to unlock this wallet." }
             LogosText { objectName: "openWalletName"; visible: root.openTarget !== ""; textFormat: Text.PlainText
@@ -2270,6 +2354,108 @@ Item {
                 enabled: root.ready && !root.automateSending && root.walletOpen && root.automateModuleValid && automateUnderstood.checked
                          && root.displayedNetwork !== "mainnet"
                 onClicked: root.grantAutomation()
+            }
+        ]
+    }
+
+    // A module asks to use this wallet (monero.wallet.automate), testnet only. Read-only and filled in by the
+    // request: who asks (as Logos reports it), which module would get access (as the asking app named it), the
+    // wallet and network, and what it could do. Approving beneath the warning is the whole consent.
+    LogosDialog {
+        id: automateAskSheet
+        objectName: "automateAskSheet"
+        closePolicy: root.sheetClosePolicy(root.automateAskSending)
+        title: root.automateAskStage === "other" ? "Switch wallet?" : "Let a module use this wallet?"
+        preferredWidth: root.wideSheetWidth
+        onOpened: root.automateAskError = ""
+        onClosed: {
+            root.automateAskError = ""
+            // Declined, by Decline, Escape or a press outside, with its wallet open. Answered, given up on, or the
+            // wallet closed to open the other one: nothing to decline.
+            if (root.automateAskRequest !== "" && root.walletOpen) backend.declineAutomate(root.automateAskRequest)
+        }
+        component Fact: ColumnLayout {
+            id: fact
+            property string name: ""
+            property string label: ""
+            property string value: ""
+            property string hint: ""
+            property bool strong: true
+            Layout.fillWidth: true
+            Layout.topMargin: Theme.spacing.tiny
+            spacing: 0
+            LogosText { objectName: "automateAskLabel_" + fact.name; Layout.fillWidth: true; Layout.preferredWidth: 1; wrapMode: Text.Wrap
+                        color: Theme.palette.textSecondary; font.pixelSize: Theme.typography.secondaryText; text: fact.label }
+            LogosText { objectName: "automateAskValue_" + fact.name; textFormat: Text.PlainText; Layout.fillWidth: true; Layout.preferredWidth: 1
+                        wrapMode: Text.WrapAtWordBoundaryOrAnywhere; font.weight: fact.strong ? Theme.typography.weightBold : Font.Normal
+                        text: fact.value }
+            LogosText { objectName: "automateAskHint_" + fact.name; visible: fact.hint !== ""; Layout.fillWidth: true; Layout.preferredWidth: 1
+                        wrapMode: Text.Wrap; color: Theme.palette.textTertiary; font.pixelSize: Theme.typography.secondaryText; text: fact.hint }
+        }
+        body: ColumnLayout {
+            spacing: Theme.spacing.small
+            Fact { name: "requester"; label: "Asked by"; value: root.automateAsk.requester || "Another app"
+                   hint: "As Logos reports it: the asking app can't choose this name." }
+            // Another wallet is open: one step to switch, then the password prompt, then this review.
+            LogosText { objectName: "automateAskOtherLine"; visible: root.automateAskStage === "other"; textFormat: Text.PlainText
+                        wrapMode: Text.Wrap; Layout.fillWidth: true; Layout.preferredWidth: 1; color: Theme.palette.warning
+                        text: "It asks about the wallet “" + (root.automateAsk.wallet || "") + "”, and “" + (root.status.wallet || "")
+                              + "” is open. Switching closes “" + (root.status.wallet || "") + "”, asks for the password of “"
+                              + (root.automateAsk.wallet || "") + "”, then shows you what is asked. Nothing is allowed yet." }
+            // The review of the wallet it names, which is open.
+            ColumnLayout {
+                visible: root.automateAskStage === "review"
+                Layout.fillWidth: true
+                spacing: Theme.spacing.small
+                Fact { name: "module"; label: "Module that would get access"; value: root.automateAsk.module || ""
+                       hint: "The asking app chose this name. Logos doesn't check that the module belongs to it." }
+                LogosText {
+                    objectName: "automateAskNamesDiffer"; Layout.fillWidth: true; Layout.preferredWidth: 1; wrapMode: Text.Wrap; textFormat: Text.PlainText
+                    visible: !!root.automateAsk.module && root.automateAsk.module !== root.automateAsk.requester; color: Theme.palette.warning
+                    text: "Two different names: the app asking is “" + (root.automateAsk.requester || "") + "” and the access would go to “"
+                          + (root.automateAsk.module || "") + "”. Allow it only if you expect the first to set up the second."
+                }
+                Fact { name: "wallet"; label: "Wallet and network"; value: (root.automateAsk.wallet || "") + " · " + root.displayedNetwork }
+                Fact { name: "purpose"; visible: !!root.automateAsk.purpose; label: "Why, in the asking app's words (not checked)"
+                       value: root.automateAsk.purpose || ""; strong: false }
+                Fact { name: "scope"; label: "What the module could do"; value: root.automateAskScopeTitle
+                       hint: root.automateAsk.scope === "duties+payouts" ? root.payoutsWords : root.dutiesWords }
+                LogosText {
+                    objectName: "automateAskHeldLine"; visible: root.automateAskHeld !== ""; textFormat: Text.PlainText
+                    Layout.fillWidth: true; Layout.preferredWidth: 1; wrapMode: Text.Wrap; color: Theme.palette.warning
+                    text: root.automateAskHeld === root.automateAsk.scope
+                          ? "“" + (root.automateAsk.module || "") + "” already has exactly this on this wallet. Nothing changes; confirming only tells the asking app."
+                          : "“" + (root.automateAsk.module || "") + "” already uses this wallet for " + root.scopeWords(root.automateAskHeld)
+                            + ". Allowing this changes it to " + root.scopeWords(root.automateAsk.scope || "") + "."
+                }
+                LogosNotice { objectName: "automateAskMainnet"; Layout.fillWidth: true; severity: LogosNotice.Error
+                              shown: root.displayedNetwork === "mainnet"
+                              title: "Test networks only"; message: "Automation isn't offered on mainnet." }
+                LogosNotice {
+                    objectName: "automateAskWarning"; Layout.fillWidth: true; severity: LogosNotice.Error
+                    title: "This wallet's funds are at risk"
+                    message: "Allowing this makes the wallet hot. While it is open, " + (root.automateAsk.module || "the module")
+                             + " uses it without asking you"
+                             + (root.automateAsk.scope === "duties+payouts" ? ", and sends payments out of it." : "; only its payouts still wait for you to confirm them.")
+                             + " If the module, or whoever runs it, misbehaves, that can't be undone. Keep in this wallet only what the duties need."
+                             + " It stays hot until you revoke it in Settings."
+                }
+            }
+            LogosText { objectName: "automateAskError"; visible: text !== ""; Layout.fillWidth: true; Layout.preferredWidth: 1; wrapMode: Text.Wrap
+                        textFormat: Text.PlainText; color: Theme.palette.error; text: root.automateAskError }
+        }
+        rightActions: [
+            LogosButton { objectName: "automateAskDecline"; text: "Decline"; enabled: !root.automateAskSending; onClicked: automateAskSheet.close() },
+            LogosButton { objectName: "automateAskSwitch"; visible: root.automateAskStage === "other"; text: root.busy ? "Closing…" : "Switch wallet"
+                          variant: LogosButton.Variant.Primary; enabled: root.ready && !root.busy; onClicked: backend.closeWallet() },
+            LogosButton {
+                objectName: "automateAskApprove"; visible: root.automateAskStage !== "other"
+                variant: LogosButton.Variant.Primary
+                text: root.automateAskSending ? "Granting…" : root.automateAskHeld === root.automateAsk.scope ? "Confirm"
+                      : root.automateAskHeld !== "" ? "Allow this change" : "Allow, and make it hot"
+                enabled: root.ready && !root.automateAskSending && root.automateAskStage === "review"
+                         && root.displayedNetwork !== "mainnet" && root.displayedNetwork !== ""
+                onClicked: root.approveAutomateAsk()
             }
         ]
     }

@@ -39,7 +39,7 @@ offline signing.
 
 ## Intents
 
-The app **provides** six Monero capabilities so another app can reach this wallet. Every one is
+The app **provides** seven Monero capabilities so another app can reach this wallet. Every one is
 asked through `intents_module` (`request(intent, params)`, then `result(handle, receipt)`), and the
 requester declares it under `uses` in its own `metadata.json`.
 
@@ -63,6 +63,7 @@ decimal places (`"0.0005"`), never floats. Addresses are checked against the ope
 | `monero.wallet.review_send` | `{ requestId, exactAmount? }` | `{ requestId, txids }` once broadcast | Send or Cancel on the review sheet |
 | `monero.wallet.receive_address` | `{ wallet?, label?, fresh?, primary? }` | `{ address, wallet, network, accountIndex, addressIndex, label }` | which address, and Share, on the share sheet |
 | `monero.wallet.tx_key` | `{ txid, wallet? }` | `{ txid, txKey, wallet }` | the password, and Share, on the share sheet |
+| `monero.wallet.automate` | `{ wallet, module, scope, purpose? }` | `{ wallet, module, scope, network }` | the review, and Allow or Decline, on the review sheet (the wallet's password first if it is closed) |
 
 ### `monero.wallet.unlock { wallet }`
 
@@ -189,6 +190,66 @@ works for any payment the wallet sent (one made from the Send tab after `monero.
 again after a crash), and a requester whose `review_send` answer was lost can still get the key, since
 it knows the txid. The cost is a second sheet in a pay-and-prove flow.
 
+### `monero.wallet.automate { wallet, module, scope, purpose? }`
+
+Asks the person to let one **module** use one **wallet**, without anyone confirming, so a node module such as
+zXMR's `zxmr_module` can do an operator's duties (see "Automation"). **Testnet only**: the wallet becomes
+*hot*, its funds at risk from that module. The request lands on a review sheet, read-only and prefilled; the
+person reads it and presses **Decline** or **Allow, and make it hot**. There is no field to fill, no radio to
+find and no extra checkbox: pressing Allow, under the funds-at-risk warning, is the consent. Nothing is granted
+before that press.
+
+- `wallet` (string, required): the backend registry's name, as `monero_wallet_backend.list_wallets` gives it.
+- `module` (string, required): the module that would get access. A module name: `^[a-z][a-z0-9_]{0,63}$`,
+  exactly as given (no trimming).
+- `scope` (string, required): `"duties"`, or `"duties+payouts"`. Duties: the module reads the wallet's view
+  key, transaction keys, received outputs and key images, signs with its spend key, and builds payouts, which
+  still wait for the person to confirm them. With payouts, it also sends the payouts it built itself, with no
+  one confirming.
+- `purpose` (string, optional): why, in the requester's words. One line of at most 256 characters (counted as
+  characters), with no control, line-break or invisible formatting characters (zero-width, bidirectional).
+  Shown labelled as the requester's words and not checked.
+- **ok** `{ wallet, module, scope, network }`: the values granted, which are the ones the sheet showed. Also
+  when the module already held exactly that grant and the person confirmed it (nothing is granted again).
+- **cancelled**: the person declined, dismissed the sheet (Escape, outside), cancelled the wallet's password
+  prompt, or the app closed.
+- **bad_request**: a param missing or of the wrong type; a `module` that fails the check; a `scope` that is
+  neither; a `purpose` too long or with those characters; a `wallet` this app does not know; a wallet on
+  **mainnet** (also when it turns out to be on mainnet once opened).
+- **failed**: another request waits for the person (this kind, a share, or an unlock on screen: one at a
+  time); this app's `monero_wallet_backend` has no automation (see "Needs from the backend"); the backend
+  refused the grant (`not authorized`, say) or did not answer. **`failed` after the person allowed it may
+  still have been granted** when the backend did not answer: read `monero_wallet_backend.automation_status()`
+  before asking again.
+- **Where the person goes.** With the wallet open, straight to the review. With it **closed**, straight to
+  that wallet's password prompt (it says another app asked, and that nothing is allowed yet), then the review:
+  no other navigation. Cancelling the prompt declines. With **another wallet open**, the sheet says so
+  plainly and offers one step, **Switch wallet**: it closes the open wallet, asks for the named wallet's
+  password, then shows the review.
+- **What the review says.** *Asked by* is the requester as Logos reports it (the intent's attested caller),
+  never a param. *Module that would get access* is the `module` param, and says the asking app chose the name
+  and Logos does not check it belongs to that app; when the two names differ, a line says so. Then the wallet
+  and network, the purpose as the requester's words, what the module could do at that scope in plain words, and
+  the funds-at-risk warning above the two buttons. If the module already holds exactly that grant, the sheet
+  says so and the button reads **Confirm**; if it holds the other scope, the sheet says what changes (**Allow
+  this change**; the end time the grant already has stays).
+- **Only what was shown is granted.** At the press the view sends back the wallet, module, scope and network it
+  showed, and what the module held. The backend grants only if the open wallet, its network and what the module
+  holds are still exactly that, and refuses (the request stays, the sheet says why) if not. A wallet on mainnet
+  is never granted.
+- Answered exactly once. One request waits at a time; `intents_module` gives up on it after 10 minutes; if the
+  app closes first it is `cancelled`, except a grant already going out, which is answered with how it went.
+- **Not a standing approval in the LIP's sense.** The draft LIP for action intents puts standing approvals
+  (a grant that outlives the request) out of scope, and this intent creates one: a grant that holds until the
+  person revokes it. This app does not claim conformance to that LIP. It borrows from it the attested
+  requester shown apart from the claims, a purpose in the requester's words, refusing when what is shown
+  differs from what is granted, and a prompt that says what the requester receives.
+- Not a hand-off: it is answered when the person has decided, not on arrival.
+
+A requester's flow, for zXMR: choose the reserve wallet (`monero.wallet.receive_address { primary: true }` gives
+its `wallet`), raise `monero.wallet.automate { wallet, module: "zxmr_module", scope, purpose }`, and on `ok`
+use `monero_wallet_backend`'s automation calls as `module`. On `cancelled`, do not ask again unprompted.
+
 ### For zXMR: pay and prove a deposit, choose a payout address, choose a reserve account
 
 Pay and prove a deposit (one module of zXMR's makes every call below: the one that prepares the send
@@ -220,7 +281,7 @@ Choose a payout address:
 
 ### What this app uses
 
-Of the six it provides it **uses** none: managing wallets is a screen here, not a trip to a second app. A
+Of the seven it provides it **uses** none: managing wallets is a screen here, not a trip to a second app. A
 self-provided intent would dispatch to itself anyway, and the shell raises a chooser for every other case.
 
 It **uses** `monero.node.configure`: the node sheet's **Open Monero Node…** hands off to the
@@ -232,7 +293,7 @@ the Tor that comes with Logos, hands off to the Tor app.
 Every intent goes through `intents_module` and this app's **backend**, `monero_wallet_ui_backend`;
 the view neither asks nor answers (`ci/no-qml-intents.sh`, run in CI, fails if it does).
 
-- The six it provides reach the backend's `deliver()`, which answers them and shows the person
+- The seven it provides reach the backend's `deliver()`, which answers them and shows the person
   what arrived through the view: the open sheet, the Send tab filled in, the send on the review
   sheet, the share sheet. `intents_module` passes on only `cancelled`, `bad_request` and `failed`, so every other
   refusal or outcome reaches the requester as `failed`, its reason in the log. Closing the open
@@ -310,7 +371,7 @@ that backend as its custodian and approver (open, create, restore, Use Tor for, 
 close…); a release that still names `monero_wallet_ui` refuses those calls as `not authorized`.
 
 `nix run .#ui-tests` runs `tests/*.mjs` in Basecamp: the backend loads as a restricted core module
-(`backend-module.mjs`), `intents_module` delivers the six intents to it and the backend asks the
+(`backend-module.mjs`), `intents_module` delivers the seven intents to it and the backend asks the
 two it uses (`intents.mjs`, with the fixture apps in `tests/fixtures/intent-probe`, which asks, and
 `tests/fixtures/intent-provider`, which answers), and at a phone's width the Wallets screen and its
 sheets fit (`narrow-width.mjs`). `nix flake check` checks that the backend takes deliveries and
@@ -350,6 +411,11 @@ also sends the payouts it built, with no one confirming. `monero_wallet_backend`
   scope (duties first; what each lets the module do, said under it), a warning that the funds are at
   risk and that what the module does can't be undone, and "I understand the risk" before **Make it
   hot**. Refused on mainnet, here and in the backend slot.
+- **Asked by a module.** `monero.wallet.automate` (see "Intents") puts the same grant on a review sheet,
+  prefilled by the module's request, with the same warning: who asks as Logos reports it, the module named,
+  the wallet and network, the purpose in the requester's words, and what it could do. The person only
+  reviews and presses Decline or **Allow, and make it hot**; a closed wallet goes straight to its password
+  prompt first. Settings → Let a module use this wallet keeps working as it is.
 - Testnet only, and nothing more than this: Logos core's per-method permissions replace it before
   mainnet.
 

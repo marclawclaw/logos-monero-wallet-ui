@@ -1,4 +1,4 @@
-// intents_module delivers this app's six intents to its backend, monero_wallet_ui_backend. The
+// intents_module delivers this app's seven intents to its backend, monero_wallet_ui_backend. The
 // fixture app monero_intent_probe (tests/fixtures/intent-probe) asks for each from its own
 // backend; the chooser offers the Monero wallet, it is picked, and the probe reads the answer.
 // The other way round, the backend asks for the two intents the app uses, and the fixture app
@@ -172,6 +172,19 @@ test("intents: monero.wallet.tx_key for a txid that isn't one is refused by the 
   if (!/monero\.wallet\.tx_key for monero_intent_probe\S* is a bad request/.test(sessionLog()))
     throw new Error("the backend did not say it refused the request");
   if (await wallet(app, "root.shareRequest") !== "") throw new Error("the refused request waits on screen");
+});
+
+// Well typed, so intents_module delivers it: only the backend's own checks refuse these, and a test profile
+// has no wallet to ask about, so nothing reaches the person.
+test("intents: monero.wallet.automate with a module that isn't a module name, or a wallet that doesn't exist, is a bad request", async (app) => {
+  for (const params of [{ wallet: "w", module: "Not A Module", scope: "duties" }, { wallet: "no-such-wallet", module: "zxmr_module", scope: "duties" }]) {
+    await ask(app, "monero.wallet.automate", params);
+    const outcome = await answer(app, "monero.wallet.automate");
+    if (outcome !== "error: bad_request") throw new Error(`the probe got ${outcome} for ${JSON.stringify(params)}`);
+    if (await wallet(app, "root.automateAskRequest") !== "") throw new Error("the refused request waits on screen");
+  }
+  if (!/monero\.wallet\.automate for monero_intent_probe\S* is a bad request/.test(sessionLog()))
+    throw new Error("the backend did not say it refused the request");
 });
 
 test("intents: monero.wallet.receive_address waits for a wallet, and Decline answers cancelled", async (app) => {

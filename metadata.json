@@ -94,6 +94,25 @@
       ]
     },
     {
+      "intent": "monero.wallet.automate",
+      "params": [
+        { "name": "wallet", "type": "string", "required": true,
+          "description": "The backend registry's name for the wallet the module would use. The person reviews the request here, read-only and prefilled, and decides; nothing is granted without their approval. Answers ok with {wallet, module, scope, network}, the values actually granted (also when the module already held exactly that); cancelled when the person declines or dismisses it; bad_request for malformed params, a wallet this app does not know, a wallet on mainnet (testnet only: the wallet is made hot) or a module name that fails the check; failed otherwise (another request waits, or the wallet backend refused or did not answer: a grant that was not answered may still hold, so read monero_wallet_backend.automation_status)" },
+        { "name": "module", "type": "string", "required": true,
+          "description": "The module that would get access to the wallet, a module name (a lowercase letter, then lowercase letters, digits and underscores, at most 64 characters). The review sheet shows it next to the requester Logos reports, and says the asking app chose it: it is not checked to belong to the requester" },
+        { "name": "scope", "type": "string", "required": true,
+          "description": "\"duties\": the module reads the wallet's view key, transaction keys, received outputs and key images, signs with its spend key, and builds payouts that still wait for the person to confirm them. \"duties+payouts\": also sends the payouts it built itself, with no one confirming. Either way the wallet is hot: its funds are at risk" },
+        { "name": "purpose", "type": "string", "required": false,
+          "description": "Why, in the requester's words: one line of at most 256 characters, no control, line-break or invisible formatting characters. The sheet shows it labelled as the requester's words, not checked" }
+      ],
+      "result": [
+        { "name": "wallet", "type": "string", "required": true },
+        { "name": "module", "type": "string", "required": true },
+        { "name": "scope", "type": "string", "required": true },
+        { "name": "network", "type": "string", "required": true }
+      ]
+    },
+    {
       "intent": "monero.wallet.tx_key",
       "params": [
         { "name": "txid", "type": "string", "required": true,

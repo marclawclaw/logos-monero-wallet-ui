@@ -126,7 +126,7 @@ class MoneroWalletUi
     SLOT(QString formatXmr(QString atomic))
 
     // ---- intents delivered through intents_module ----
-    // deliver() answers this app's six intents for modules that ask through intents_module; the
+    // deliver() answers this app's seven intents for modules that ask through intents_module; the
     // view answers none itself.
     // monero.wallet.unlock waiting for the person: the wallet's name, "" when none waits.
     // Answered once an open settles, or cancelled by dismissUnlock(). An open that fails on a wrong
@@ -146,12 +146,21 @@ class MoneroWalletUi
     // wallet, label, fresh, txid }, "" when none waits. Names what is asked for, never a secret: the
     // key goes only into the answer. Answered by shareAddress, shareTxKey or dismissShare.
     PROP(QString shareJson="" READONLY)
+    // monero.wallet.automate waiting for the person: { request, requester, wallet, module, scope, purpose },
+    // "" when none waits. `requester` is the module Logos reports as asking (never from the params);
+    // wallet, module, scope and purpose are what it asked, checked: module is a module name, scope
+    // duties or duties+payouts, purpose one line of at most 256 characters or "". Nothing is granted
+    // until approveAutomate. Answered by approveAutomate, declineAutomate or dismissAutomateOpen.
+    PROP(QString automateJson="" READONLY)
     SIGNAL(unlockRequested(QString wallet, QString request))
     // intents_module gave up on the unlock on screen (10 minutes): nobody waits for it any more.
     SIGNAL(unlockExpired(QString request))
     SIGNAL(accountsManageRequested())
     SIGNAL(reviewRequested())
     SIGNAL(shareRequested(QString request))
+    SIGNAL(automateRequested(QString request))
+    // intents_module gave up on the automate request on screen (10 minutes): nobody waits for it.
+    SIGNAL(automateExpired(QString request))
     // intents_module gave up on the share request on screen (10 minutes): nobody waits for it.
     SIGNAL(shareExpired(QString request))
     // The open sheet showing `request` closed with no open sent: answered cancelled. A request the
@@ -168,6 +177,19 @@ class MoneroWalletUi
     SLOT(QString shareTxKey(QString request, QString password))
     // The person declined, or the sheet went away: answered cancelled. Another request is left waiting.
     SLOT(void dismissShare(QString request))
+
+    // monero.wallet.automate: the person pressed the approve button on the review sheet, which showed
+    // exactly `wallet`, `module`, `scope` and `network` (the open wallet's), and `held`, the scope the
+    // module already holds on that wallet ("" for none). The backend grants only that, and only if the open
+    // wallet, its network and what the module holds are still what was shown; else it refuses and the
+    // request stays waiting. "" once answered (granted, or already held), else why not. A wallet on mainnet
+    // answers bad_request; a grant the backend refuses answers failed, and says why.
+    SLOT(QString approveAutomate(QString request, QString wallet, QString module, QString scope, QString network, QString held))
+    // The person declined, or the review sheet went away: answered cancelled. Another request is left waiting.
+    SLOT(void declineAutomate(QString request))
+    // The password prompt shown for that request closed. Answered cancelled, unless the wallet it asked
+    // for is open or opening now (the prompt closed because it was opened).
+    SLOT(void dismissAutomateOpen(QString request))
 
     // ---- automation: a module using ONE wallet without a person (testnet only) ----
     // monero_wallet_backend's grants, as automation_status() lists them:
