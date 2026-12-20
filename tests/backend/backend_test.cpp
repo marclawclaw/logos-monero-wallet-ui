@@ -1859,6 +1859,9 @@ private slots:
         QVERIFY(grant);
         QCOMPARE(parse(grant->args.at(0).toString()),
                  (QJsonObject{{"wallet", "w"}, {"module", "zxmr_module"}, {"scope", "duties+payouts"}, {"expiresAt", 4102444800.0}}));
+        // The backend reads expiresAt as a whole number: a float in the text would be refused, not rounded.
+        QVERIFY2(grant->args.at(0).toString().contains(QStringLiteral("\"expiresAt\":4102444800")), qPrintable(grant->args.at(0).toString()));
+        QVERIFY2(!grant->args.at(0).toString().contains(QLatin1Char('.')) && !grant->args.at(0).toString().contains(QStringLiteral("e+")), qPrintable(grant->args.at(0).toString()));
         QTRY_COMPARE_WITH_TIMEOUT(intents().responds.size(), 1, 5000);
         QCOMPARE(parse(intents().responds.at(0).dataJson).value("scope").toString(), QStringLiteral("duties+payouts"));
     }
@@ -2017,7 +2020,8 @@ private slots:
     // Granted on the open wallet only, named by the backend's status, with the scope chosen.
     void automationIsGrantedOnTheOpenWallet() {
         start();
-        QCOMPARE(b->grantAutomation("zxmr_module", "duties+payouts"), QString());
+        wallet().answer("automation_status", "{\"ok\":true,\"grants\":[]}");
+        QCOMPARE(b->grantAutomation("zxmr_module", "duties+payouts", true), QString());
         const FakeWalletBackend::Call *grant = nullptr;
         for (const FakeWalletBackend::Call &c : wallet().calls) if (c.method == "grant_automation") grant = &c;
         QVERIFY(grant);
@@ -2026,18 +2030,51 @@ private slots:
         QVERIFY(wallet().count("automation_status") > 0);
     }
 
+    // Granting again replaces the grant and, at the backend, its end time: the end it has stays unless
+    // the person said to drop it, and goes as a whole number of seconds.
+    void grantingAgainKeepsTheEndAndSendsItAsAnInteger() {
+        start();
+        wallet().answer("automation_status", "{\"ok\":true,\"grants\":[{\"wallet\":\"w\",\"module\":\"zxmr_module\",\"scope\":\"duties\",\"expiresAt\":4102444800},"
+                                             "{\"wallet\":\"w\",\"module\":\"other_module\",\"scope\":\"duties\",\"expiresAt\":1900000000}]}");
+        QCOMPARE(b->grantAutomation("zxmr_module", "duties+payouts", true), QString());
+        const FakeWalletBackend::Call *grant = nullptr;
+        for (const FakeWalletBackend::Call &c : wallet().calls) if (c.method == "grant_automation") grant = &c;
+        QVERIFY(grant);
+        const QString raw = grant->args.at(0).toString();
+        QCOMPARE(raw, QStringLiteral("{\"expiresAt\":4102444800,\"module\":\"zxmr_module\",\"scope\":\"duties+payouts\",\"wallet\":\"w\"}"));
+        // Not another module's end, and not when the person dropped it.
+        wallet().calls.clear();
+        QCOMPARE(b->grantAutomation("zxmr_module", "duties", false), QString());
+        for (const FakeWalletBackend::Call &c : wallet().calls) if (c.method == "grant_automation") grant = &c;
+        QCOMPARE(parse(grant->args.at(0).toString()), (QJsonObject{{"wallet", "w"}, {"module", "zxmr_module"}, {"scope", "duties"}}));
+        wallet().calls.clear();
+        QCOMPARE(b->grantAutomation("third_module", "duties", true), QString());
+        for (const FakeWalletBackend::Call &c : wallet().calls) if (c.method == "grant_automation") grant = &c;
+        QCOMPARE(parse(grant->args.at(0).toString()), (QJsonObject{{"wallet", "w"}, {"module", "third_module"}, {"scope", "duties"}}));
+    }
+
+    // An end it cannot read is not a reason to lift it: nothing is granted.
+    void grantingAgainWithoutKnowingTheEndGrantsNothing() {
+        start();
+        wallet().answer("automation_status", "{\"ok\":false,\"error\":\"busy\"}");
+        wallet().calls.clear();
+        QVERIFY(!b->grantAutomation("zxmr_module", "duties", true).isEmpty());
+        QCOMPARE(wallet().count("grant_automation"), 0);
+    }
+
     void automationIsRefusedWithoutAnUnlockedTestWallet() {
         start();
-        QCOMPARE(b->grantAutomation("ZXMR module", "duties"), QStringLiteral("a module's name, such as zxmr_module"));
-        QCOMPARE(b->grantAutomation("zxmr_module", "everything"), QStringLiteral("the scope is duties or duties+payouts"));
+        QCOMPARE(b->grantAutomation("ZXMR module", "duties", true), QStringLiteral("a module's name, such as zxmr_module"));
+        QCOMPARE(b->grantAutomation("zxmr_module", "everything", true), QStringLiteral("the scope is duties or duties+payouts"));
         wallet().answer("wallet_status", kClosed);
-        QCOMPARE(b->grantAutomation("zxmr_module", "duties"), QStringLiteral("open the wallet first: only an unlocked wallet can be automated"));
+        QCOMPARE(b->grantAutomation("zxmr_module", "duties", true), QStringLiteral("open the wallet first: only an unlocked wallet can be automated"));
         wallet().answer("wallet_status", "{\"ok\":true,\"state\":\"ready\",\"wallet\":\"w\",\"network\":\"mainnet\"}");
-        QCOMPARE(b->grantAutomation("zxmr_module", "duties"), QStringLiteral("automation is for test networks only"));
+        QCOMPARE(b->grantAutomation("zxmr_module", "duties", true), QStringLiteral("automation is for test networks only"));
         QCOMPARE(wallet().count("grant_automation"), 0);
         wallet().answer("wallet_status", kOpen);
+        wallet().answer("automation_status", "{\"ok\":true,\"grants\":[]}");
         wallet().answer("grant_automation", "{\"ok\":false,\"error\":\"not authorized\"}");
-        QCOMPARE(b->grantAutomation("zxmr_module", "duties"), QStringLiteral("not authorized"));
+        QCOMPARE(b->grantAutomation("zxmr_module", "duties", true), QStringLiteral("not authorized"));
     }
 
     // Revoke names the wallet, and the module or "" for every module on it.
@@ -2051,6 +2088,32 @@ private slots:
         QCOMPARE(b->revokeAutomation("", "zxmr_module"), QStringLiteral("no wallet named"));
         wallet().answer("revoke_automation", "{\"ok\":false,\"error\":\"not authorized\"}");
         QCOMPARE(b->revokeAutomation("w", ""), QStringLiteral("not authorized"));
+    }
+
+    // The backend revoked it in memory but could not write that down: said as the answer, and the
+    // grant stays listed, hot, marked unsaved, until a save succeeds. What it dropped is passed on.
+    void aRevokeThatWasNotSavedIsSaidAndKeepsTheWalletHot() {
+        start();
+        wallet().answer("revoke_automation", "{\"ok\":true,\"revoked\":[{\"wallet\":\"w\",\"module\":\"zxmr_module\"}],\"cancelled\":[],"
+                                             "\"warning\":\"revoked until restart, but automation.json could not be written (disk full)\"}");
+        wallet().answer("automation_status", "{\"ok\":true,\"grants\":[],\"unsaved\":[{\"wallet\":\"w\",\"module\":\"zxmr_module\","
+                                             "\"scope\":\"duties\",\"hot\":true,\"open\":true}],"
+                                             "\"dropped\":[{\"wallet\":\"till\",\"module\":\"zxmr_module\",\"scope\":\"duties\",\"why\":\"another wallet\"}]}");
+        const QString said = b->revokeAutomation("w", "zxmr_module");
+        QVERIFY2(said.startsWith(QStringLiteral("Revoked for now, but not saved")), qPrintable(said));
+        QVERIFY2(said.contains(QStringLiteral("disk full")), qPrintable(said));
+        const QJsonObject shown = parse(b->automationJson());
+        const QJsonArray grants = shown.value("grants").toArray();
+        QCOMPARE(grants.size(), 1);
+        QCOMPARE(grants.at(0).toObject().value("module").toString(), QStringLiteral("zxmr_module"));
+        QCOMPARE(grants.at(0).toObject().value("unsaved").toBool(), true);
+        QCOMPARE(grants.at(0).toObject().value("hot").toBool(), true);
+        QCOMPARE(shown.value("dropped").toArray().size(), 1);
+        // Revoked again, and written this time: no warning, nothing left listed.
+        wallet().answer("revoke_automation", "{\"ok\":true,\"revoked\":[],\"cancelled\":[]}");
+        wallet().answer("automation_status", "{\"ok\":true,\"grants\":[],\"unsaved\":[],\"dropped\":[]}");
+        QCOMPARE(b->revokeAutomation("w", "zxmr_module"), QString());
+        QCOMPARE(parse(b->automationJson()).value("grants").toArray().size(), 0);
     }
 
     // Built against a backend without automation, the app says so and calls nothing.

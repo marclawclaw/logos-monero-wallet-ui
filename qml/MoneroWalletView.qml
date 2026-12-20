@@ -127,7 +127,7 @@ Item {
     readonly property string automateAskHeld: {
         var gs = root.automationGrants
         for (var i = 0; i < gs.length; i++)
-            if (gs[i].wallet === root.automateAsk.wallet && gs[i].module === root.automateAsk.module) return gs[i].scope || ""
+            if (gs[i].wallet === root.automateAsk.wallet && gs[i].module === root.automateAsk.module && !gs[i].unsaved) return gs[i].scope || ""
         return ""
     }
     readonly property string automateAskScopeTitle: root.automateAsk.scope === "duties+payouts" ? "Its duties and its payouts" : "Its duties"
@@ -182,6 +182,18 @@ Item {
     function scopeWords(scope) { return scope === "duties+payouts" ? "its duties and its payouts" : "its duties" }
     readonly property string dutiesWords: "It can read this wallet's view key, transaction keys, received outputs and key images, sign "
                                           + "with its spend key, and build payouts, which still wait for you to confirm them."
+    // What revoking cannot take back, said wherever a grant is made or revoked.
+    readonly property string revokeLimits: "Revoking stops it from then on, but it may keep this wallet's view key, so it still sees what "
+                                           + "the wallet receives, and it keeps anything it already signed or sent."
+    // A revoke the backend could not write down: gone for now, back at its next start.
+    function hotWords(g) {
+        return g.unsaved ? g.module + " is revoked for now, but that could not be saved, so it comes back when the wallet backend restarts"
+                         : g.module + " uses it for " + root.scopeWords(g.scope)
+    }
+    readonly property var automationDropped: automation.dropped || []
+    property var droppedSeen: ({})
+    function droppedKey(d) { return d.wallet + "|" + d.module + "|" + d.grantedAt }
+    readonly property var droppedShown: root.automationDropped.filter(function (d) { return root.droppedSeen[root.droppedKey(d)] !== true })
     readonly property string payoutsWords: "Its duties, and it sends the payouts it builds itself: money leaves this wallet without "
                                            + "anyone confirming."
     property string automationNote: ""
@@ -195,10 +207,17 @@ Item {
     property bool automateSending: false
     property string automateScope: "duties"
     readonly property bool automateModuleValid: /^[a-z][a-z0-9_]{0,63}$/.test(automateModule.text.trim())
+    // What the typed module holds on the open wallet now, if anything: granting again replaces it, end time and all.
+    readonly property var automateHeld: {
+        var gs = root.openGrants, m = automateModule.text.trim()
+        for (var i = 0; i < gs.length; i++) if (gs[i].module === m && !gs[i].unsaved) return gs[i]
+        return null
+    }
+    readonly property bool automateHasEnd: !!root.automateHeld && !!root.automateHeld.expiresAt
     function grantAutomation() {
         root.automateError = ""
         root.automateSending = true
-        logos.watch(backend.grantAutomation(automateModule.text.trim(), root.automateScope), function (e) {
+        logos.watch(backend.grantAutomation(automateModule.text.trim(), root.automateScope, !root.automateHasEnd || automateKeepEnd.checked), function (e) {
             root.automateSending = false
             if (e) root.automateError = root.friendlyError(e)
             else automateSheet.close()
@@ -1253,9 +1272,9 @@ Item {
             severity: LogosNotice.Error
             shown: root.ready && root.openHot
             title: root.hotLine(root.openGrants)
-            message: "While this wallet is open, " + root.openGrants.map(function (g) { return g.module + " uses it for " + root.scopeWords(g.scope) }).join("; ")
+            message: "While this wallet is open, " + root.openGrants.map(function (g) { return root.hotWords(g) }).join("; ")
                      + ", without anyone confirming. Its funds are at risk if that module, or whoever runs it, misbehaves: keep in it "
-                     + "only what those duties need." + (root.automationNote !== "" ? " " + root.automationNote : "")
+                     + "only what those duties need. " + root.revokeLimits + (root.automationNote !== "" ? " " + root.automationNote : "")
             actions: [ LogosButton { objectName: "hotRevokeButton"; text: "Revoke"; enabled: root.ready
                                      onClicked: root.revokeAutomation(root.status.wallet, "") } ]
         }
@@ -1452,7 +1471,7 @@ Item {
                                             textFormat: Text.PlainText; color: Theme.palette.textTertiary; font.pixelSize: Theme.typography.secondaryText }
                                 // Hot: a module uses it, while it is open, without anyone confirming.
                                 LogosText { objectName: "walletHot_" + modelData.name; visible: root.grantsOn(modelData.name).length > 0
-                                            text: root.hotLine(root.grantsOn(modelData.name)) + ". Its funds are at risk while it is open."
+                                            text: root.hotLine(root.grantsOn(modelData.name)) + ". Its funds are at risk while it is open. " + root.revokeLimits
                                             textFormat: Text.PlainText; color: Theme.palette.error; font.weight: Theme.typography.weightBold
                                             Layout.fillWidth: true; wrapMode: Text.Wrap }
                             }
@@ -2101,13 +2120,34 @@ Item {
                                                 color: Theme.palette.error; text: "Hot · automated by " + grantRow.modelData.module }
                                     LogosText { textFormat: Text.PlainText; Layout.fillWidth: true; wrapMode: Text.Wrap
                                                 color: Theme.palette.textSecondary; font.pixelSize: Theme.typography.secondaryText
-                                                text: "For " + root.scopeWords(grantRow.modelData.scope)
+                                                text: (grantRow.modelData.unsaved ? "Revoked for now, but that could not be saved: it comes back when the wallet backend restarts. Revoke again to save it. Was for "
+                                                                                  : "For ") + root.scopeWords(grantRow.modelData.scope)
                                                       + (grantRow.modelData.grantedAt ? ", since " + root.whenOf(grantRow.modelData.grantedAt) : "")
                                                       + (grantRow.modelData.expiresAt ? ", until " + root.whenOf(grantRow.modelData.expiresAt) : "") + "." }
+                                    LogosText { objectName: "revokeLimits_" + grantRow.modelData.module; textFormat: Text.PlainText; Layout.fillWidth: true; wrapMode: Text.Wrap
+                                                color: Theme.palette.textSecondary; font.pixelSize: Theme.typography.secondaryText; text: root.revokeLimits }
                                 }
                                 meta: [ Item { Layout.fillWidth: true },
                                         LogosButton { objectName: "revokeGrant_" + grantRow.modelData.module; text: "Revoke"
                                                       onClicked: root.revokeAutomation(grantRow.modelData.wallet, grantRow.modelData.module) } ]
+                            }
+                        }
+                    }
+                    Repeater {
+                        model: root.automationSupported ? root.droppedShown : []
+                        delegate: LogosFrame {
+                            id: droppedRow
+                            required property var modelData
+                            Layout.fillWidth: true
+                            contentItem: LogosItemLayout {
+                                spacing: Theme.spacing.small
+                                LogosText { objectName: "automationDropped_" + droppedRow.modelData.wallet + "_" + droppedRow.modelData.module
+                                            textFormat: Text.PlainText; Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.palette.error
+                                            text: droppedRow.modelData.module + " no longer has automation of " + droppedRow.modelData.wallet + ": "
+                                                  + droppedRow.modelData.why + ". Grant it again if you still want it." }
+                                meta: [ Item { Layout.fillWidth: true },
+                                        LogosButton { objectName: "automationDroppedDismiss_" + droppedRow.modelData.module; text: "Dismiss"
+                                                      onClicked: { var m = Object.assign({}, root.droppedSeen); m[root.droppedKey(droppedRow.modelData)] = true; root.droppedSeen = m } } ]
                             }
                         }
                     }
@@ -2324,7 +2364,17 @@ Item {
                           shown: root.displayedNetwork === "mainnet"
                           title: "Test networks only"; message: "Automation isn't offered on mainnet." }
             LogosTextField { id: automateModule; objectName: "automateModuleField"; placeholderText: "Module, such as zxmr_module"
-                             Layout.fillWidth: true; enabled: !root.automateSending }
+                             Layout.fillWidth: true; enabled: !root.automateSending
+                             onTextChanged: automateKeepEnd.checked = true }
+            // Granting a module that already holds this wallet replaces its grant: say what it holds, and keep its end.
+            LogosText { objectName: "automateHeldLine"; visible: !!root.automateHeld; Layout.fillWidth: true; Layout.preferredWidth: 1; wrapMode: Text.Wrap
+                        textFormat: Text.PlainText; color: Theme.palette.textSecondary; font.pixelSize: Theme.typography.secondaryText
+                        text: root.automateHeld ? root.automateHeld.module + " already has " + root.scopeWords(root.automateHeld.scope) + " on this wallet"
+                                                  + (root.automateHeld.expiresAt ? ", until " + root.whenOf(root.automateHeld.expiresAt) : ", with no end date")
+                                                  + ". Granting again replaces that." : "" }
+            LogosCheckbox { id: automateKeepEnd; objectName: "automateKeepEnd"; visible: root.automateHasEnd; enabled: !root.automateSending
+                            Layout.fillWidth: true; checked: true
+                            text: root.automateHasEnd ? "Keep its end date, " + root.whenOf(root.automateHeld.expiresAt) : "" }
             LogosRadioButton { objectName: "automateScope_duties"; checkable: false; checked: root.automateScope === "duties"
                                Layout.fillWidth: true; text: "Its duties"; onClicked: root.automateScope = "duties" }
             LogosText { Layout.fillWidth: true; Layout.preferredWidth: 1; wrapMode: Text.Wrap; color: Theme.palette.textSecondary
@@ -2339,7 +2389,7 @@ Item {
                 message: "While it is open, the module uses this wallet without asking you"
                          + (root.automateScope === "duties+payouts" ? ", and sends payments out of it." : "; only its payouts still wait for you to confirm them.")
                          + " If the module, or whoever runs it, misbehaves, what it does can't be undone. Keep in this wallet only what"
-                         + " the duties need. It shows as hot until you revoke."
+                         + " the duties need. It shows as hot until you revoke. " + root.revokeLimits
             }
             LogosCheckbox { id: automateUnderstood; objectName: "automateUnderstood"; enabled: !root.automateSending
                             Layout.fillWidth: true; text: "I understand the risk" }
@@ -2438,7 +2488,7 @@ Item {
                              + " uses it without asking you"
                              + (root.automateAsk.scope === "duties+payouts" ? ", and sends payments out of it." : "; only its payouts still wait for you to confirm them.")
                              + " If the module, or whoever runs it, misbehaves, that can't be undone. Keep in this wallet only what the duties need."
-                             + " It stays hot until you revoke it in Settings."
+                             + " It stays hot until you revoke it in Settings. " + root.revokeLimits
                 }
             }
             LogosText { objectName: "automateAskError"; visible: text !== ""; Layout.fillWidth: true; Layout.preferredWidth: 1; wrapMode: Text.Wrap

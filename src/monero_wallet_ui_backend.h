@@ -83,7 +83,7 @@ public:
                     const QString &requester);
 
     // Automation (testnet only).
-    QString grantAutomation(QString module, QString scope) override;
+    QString grantAutomation(QString module, QString scope, bool keepEnd) override;
     QString revokeAutomation(QString wallet, QString module) override;
 
     // Asks to other apps, through intents_module.

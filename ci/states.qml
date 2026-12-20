@@ -178,7 +178,7 @@ Item {
         // `automationReply` ("" done).
         property string automationJson: ""
         property string automationReply: ""
-        function grantAutomation(module, scope) { note("grantAutomation", [module, scope]); return automationReply }
+        function grantAutomation(module, scope, keepEnd) { note("grantAutomation", [module, scope, keepEnd]); return automationReply }
         function revokeAutomation(wallet, module) { note("revokeAutomation", [wallet, module]); return automationReply }
         // The backend's asks to other apps, as the tests answer them.
         property string nodeAskJson: "{}"
@@ -272,12 +272,20 @@ Item {
         fake.automateJson = JSON.stringify(r)
         fake.automateRequested(r.request)
     }
+    // The boxes (notices) showing in a sheet, by name.
+    function notices(name) {
+        var d = find(view.item, name, 0)
+        return findAll(d.contentItem, function (o) { return /^LogosNotice(_QMLTYPE|\()/.test(String(o)) && o.visible })
+            .map(function (o) { return o.objectName })
+    }
     // Every control for input in a sheet, by what it is.
     function controls(name) {
         var d = find(view.item, name, 0)
-        return findAll(d.contentItem, function (o) { return /^(LogosTextField|LogosCheckbox|LogosRadioButton|LogosTextArea|LogosSwitch|LogosComboBox)\b/.test(String(o)) }).length
+        return findAll(d.contentItem, function (o) { return /^(LogosTextField|LogosCheckbox|LogosRadioButton|LogosTextArea|LogosSwitch|LogosComboBox)(_QMLTYPE|\()/.test(String(o)) }).length
     }
 
+    // What the sheets and notices say revoking cannot undo.
+    readonly property string limits: "Revoking stops it from then on, but it may keep this wallet's view key, so it still sees what the wallet receives, and it keeps anything it already signed or sent."
     readonly property string onion: "http://abcdefghijklmnopqrstuvwxyz234567abcdefghijklmnopqrstuv.onion:18081"
     readonly property var steps: [
         function (v) {
@@ -1219,9 +1227,9 @@ Item {
         },
         // ---- automation (testnet only): a module using one wallet without anyone confirming ----
         function (v) {
-            expect("a hot wallet says so on its card, in red, with Revoke",
+            expect("a hot wallet says so on its card, in red, with Revoke, and what revoking cannot undo",
                    [shown("walletHot_till"), prop("walletHot_till", "text"), shown("revokeWallet_till"), shown("walletHot_w"), shown("revokeWallet_w")],
-                   [true, "Hot · automated by zxmr_module. Its funds are at risk while it is open.", true, false, false])
+                   [true, "Hot · automated by zxmr_module. Its funds are at risk while it is open. " + scene.limits, true, false, false])
             expect("...not in the title while another is open, or none", [shown("hotBadge"), shown("hotNotice")], [false, false])
             click("revokeWallet_till")
         },
@@ -1242,6 +1250,10 @@ Item {
         },
         function (v) {
             expect("...on every tab", shown("hotNotice"), true)
+            // What revoking cannot undo, once, where the grant is revoked: the hot notice, and its row in Settings.
+            expect("...and says what revoking cannot undo: the view key it may keep, and what it already signed or sent",
+                   [prop("hotNotice", "message").indexOf(scene.limits) > 0, prop("revokeLimits_zxmr_module", "text")],
+                   [true, scene.limits])
             expect("Settings lists the grant, with its own Revoke, and offers another", [shown("revokeGrant_zxmr_module"), shown("automateOpen")], [true, true])
             click("revokeGrant_zxmr_module")
         },
@@ -1252,6 +1264,19 @@ Item {
         },
         function (v) {
             expect("a refused revoke says why, and the badge stays", [prop("hotNotice", "message").indexOf("Not authorized") > 0, shown("hotBadge")], [true, true])
+            // Revoked in the backend's memory but not written down: it comes back at its restart, so it stays hot.
+            fake.automationReply = "Revoked for now, but not saved: the grant comes back when the wallet backend restarts. Revoke again to try saving it. (disk full)"
+            fake.automationJson = JSON.stringify({ supported: true, grants: [{ wallet: "w", module: "zxmr_module", scope: "duties+payouts",
+                                                                                grantedAt: 1765500000, hot: true, open: true, unsaved: true }] })
+            click("hotRevokeButton")
+        },
+        function (v) {
+            expect("a revoke the backend could not save: the wallet stays hot, and says it is not saved",
+                   [shown("hotBadge"), shown("hotNotice"), prop("hotNotice", "message").indexOf("zxmr_module is revoked for now, but that could not be saved") === ("While this wallet is open, ").length,
+                    prop("hotNotice", "message").indexOf("Revoked for now, but not saved") > 0, prop("hotNotice", "message").indexOf("disk full") > 0,
+                    prop("hotNotice", "message").indexOf("zxmr_module uses it for") < 0],
+                   [true, true, true, true, true, true])
+            expect("...Settings says so on its row, and still offers Revoke", [shown("revokeGrant_zxmr_module"), shown("revokeLimits_zxmr_module")], [true, true])
             fake.automationReply = ""
             fake.automationJson = JSON.stringify({ supported: true, grants: [] })
             click("automateOpen")
@@ -1290,7 +1315,72 @@ Item {
         function (v) {},
         function (v) {
             expect("granted: the module and scope, and the sheet goes", [fake.last("grantAutomation"), prop("automateSheet", "visible")],
-                   [["grantAutomation", "zxmr_module", "duties+payouts"], false])
+                   [["grantAutomation", "zxmr_module", "duties+payouts", true], false])
+            // Granting a module that holds the wallet again: what it holds is shown, and its end date stays unless dropped.
+            fake.automationJson = JSON.stringify({ supported: true, grants: [{ wallet: "w", module: "zxmr_module", scope: "duties",
+                                                                                grantedAt: 1765500000, expiresAt: 4102444800, hot: true, open: true }] })
+            click("automateOpen")
+        },
+        function (v) {
+            setText("automateModuleField", "relay_module")
+        },
+        function (v) {
+            expect("another module, which holds nothing: no end date offered", [shown("automateHeldLine"), shown("automateKeepEnd")], [false, false])
+            setText("automateModuleField", "zxmr_module")
+        },
+        function (v) {
+            expect("a module that holds it with an end: what it holds and when it ends, with the end kept",
+                   [shown("automateHeldLine"), prop("automateHeldLine", "text").indexOf("zxmr_module already has its duties on this wallet, until ") === 0,
+                    prop("automateHeldLine", "text").slice(-24), shown("automateKeepEnd"), prop("automateKeepEnd", "checked")],
+                   [true, true, " Granting again replaces that.".slice(-24), true, true])
+            expect("...the end date is on the checkbox", prop("automateKeepEnd", "text").indexOf("Keep its end date, ") === 0, true)
+            find(v, "automateUnderstood", 0).checked = true
+            click("automateGrant")
+        },
+        function (v) {},
+        function (v) {
+            expect("granted again: asks for its end to be kept", fake.last("grantAutomation"), ["grantAutomation", "zxmr_module", "duties", true])
+            click("automateOpen")
+        },
+        function (v) {
+            setText("automateModuleField", "zxmr_module")
+        },
+        function (v) {
+            find(v, "automateKeepEnd", 0).checked = false
+            find(v, "automateUnderstood", 0).checked = true
+        },
+        function (v) {
+            click("automateGrant")
+        },
+        function (v) {},
+        function (v) {
+            expect("with the end date unticked, it is dropped", fake.last("grantAutomation"), ["grantAutomation", "zxmr_module", "duties", false])
+            // A module with no end date: nothing to keep, nothing asked.
+            fake.automationJson = JSON.stringify({ supported: true, grants: [{ wallet: "w", module: "zxmr_module", scope: "duties",
+                                                                                grantedAt: 1765500000, hot: true, open: true }] })
+            click("automateOpen")
+        },
+        function (v) {
+            setText("automateModuleField", "zxmr_module")
+        },
+        function (v) {
+            expect("a grant with no end: said so, and no checkbox", [prop("automateHeldLine", "text").indexOf("with no end date") > 0, shown("automateKeepEnd")], [true, false])
+            expect("the grant sheet says what revoking cannot undo", prop("automateWarning", "message").indexOf(scene.limits) > 0, true)
+            find(v, "automateSheet", 0).close()
+            // A grant the backend took away because another wallet is under its name, or that predates wallet addresses.
+            fake.automationJson = JSON.stringify({ supported: true, grants: [], dropped: [
+                { wallet: "till", module: "zxmr_module", scope: "duties", grantedAt: 1765500000,
+                  why: "the wallet now stored under that name is not the one it was granted on (a different address)" }] })
+        },
+        function (v) {
+            expect("a dropped grant is said, in Settings, with why and what to do",
+                   [shown("automationDropped_till_zxmr_module"), prop("automationDropped_till_zxmr_module", "text")],
+                   [true, "zxmr_module no longer has automation of till: the wallet now stored under that name is not the one it was granted on (a different address). Grant it again if you still want it."])
+            click("automationDroppedDismiss_zxmr_module")
+        },
+        function (v) {
+            expect("...and Dismiss puts it away", v.droppedShown.length, 0)
+            fake.automationJson = JSON.stringify({ supported: true, grants: [] })
             scene.walletOpen({ network: "mainnet" })
             click("automateOpen")
         },
@@ -1354,7 +1444,10 @@ Item {
                    [true, true])
             expect("...the funds-at-risk warning, above the buttons", [shown("automateAskWarning"), prop("automateAskWarning", "title"),
                    scene.inOrder(["automateAskWarning", "automateAskApprove"])], [true, "This wallet's funds are at risk", "in order"])
-            expect("...read-only: no text field, radio, switch or checkbox to fill", scene.controls("automateAskSheet"), 0)
+            expect("...which is the only box: the two names are one plain line of text, not a notice", scene.notices("automateAskSheet"), ["automateAskWarning"])
+            expect("...and the warning says what revoking cannot undo", prop("automateAskWarning", "message").indexOf(scene.limits) > 0, true)
+            expect("...read-only: no text field, radio, switch or checkbox to fill (and the count does see them: the grant sheet has some)",
+                   [scene.controls("automateAskSheet"), scene.controls("automateSheet") >= 4], [0, true])
             expect("...two buttons: Decline, and an explicit approve", [prop("automateAskDecline", "text"), prop("automateAskApprove", "text"),
                    prop("automateAskApprove", "enabled"), shown("automateAskSwitch")], ["Decline", "Allow, and make it hot", true, false])
             expect("...nothing was approved by showing it", [fake.count("approveAutomate"), fake.count("declineAutomate")], [0, 0])
