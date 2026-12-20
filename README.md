@@ -63,7 +63,7 @@ decimal places (`"0.0005"`), never floats. Addresses are checked against the ope
 | `monero.wallet.review_send` | `{ requestId, exactAmount? }` | `{ requestId, txids }` once broadcast | Send or Cancel on the review sheet |
 | `monero.wallet.receive_address` | `{ wallet?, label?, fresh?, primary? }` | `{ address, wallet, network, accountIndex, addressIndex, label }` | which address, and Share, on the share sheet |
 | `monero.wallet.tx_key` | `{ txid, wallet? }` | `{ txid, txKey, wallet }` | the password, and Share, on the share sheet |
-| `monero.wallet.automate` | `{ wallet, module, scope, purpose? }` | `{ wallet, module, scope, network }` | the review, and Allow or Decline, on the review sheet (the wallet's password first if it is closed) |
+| `monero.wallet.automate` | `{ wallet, module, scope, purpose? }` | `{ wallet, module, scope, network, expiresAt }` | the review, how long (90 days or no end date), and Allow or Decline, on the review sheet (the wallet's password first if it is closed) |
 
 ### `monero.wallet.unlock { wallet }`
 
@@ -194,10 +194,11 @@ it knows the txid. The cost is a second sheet in a pay-and-prove flow.
 
 Asks the person to let one **module** use one **wallet**, without anyone confirming, so a node module such as
 zXMR's `zxmr_module` can do an operator's duties (see "Automation"). **Testnet only**: the wallet becomes
-*hot*, its funds at risk from that module. The request lands on a review sheet, read-only and prefilled; the
-person reads it and presses **Decline** or **Allow, and make it hot**. There is no field to fill, no radio to
-find and no extra checkbox: pressing Allow, under the funds-at-risk warning, is the consent. Nothing is granted
-before that press.
+*hot*, its funds at risk from that module. The request lands on a review sheet, prefilled; the
+person reads it and presses **Decline** or **Allow, and make it hot**. There is no field to fill and no extra
+checkbox: pressing Allow, under the funds-at-risk warning, is the consent. The one choice on the sheet is how
+long: **90 days** (chosen, with the date it ends on beside it) or **No end date** ("Access lasts until you
+remove it."). Nothing is granted before that press.
 
 - `wallet` (string, required): the backend registry's name, as `monero_wallet_backend.list_wallets` gives it.
 - `module` (string, required): the module that would get access. A module name: `^[a-z][a-z0-9_]{0,63}$`,
@@ -209,8 +210,11 @@ before that press.
 - `purpose` (string, optional): why, in the requester's words. One line of at most 256 characters (counted as
   characters), with no control, line-break or invisible formatting characters (zero-width, bidirectional).
   Shown labelled as the requester's words and not checked.
-- **ok** `{ wallet, module, scope, network }`: the values granted, which are the ones the sheet showed. Also
-  when the module already held exactly that grant and the person confirmed it (nothing is granted again).
+- **ok** `{ wallet, module, scope, network, expiresAt }`: the values granted, which are the ones the sheet showed.
+  `expiresAt` is Unix seconds, an integer, or `null` when the person chose no end date. Raised again for a module that
+  already holds the wallet (a **renewal**), it always shows the sheet, which says the end it has now and the end
+  it would have, and is always granted afresh: 90 days from the press, also when the grant had no end date.
+  It never widens: the scope granted is the one asked and shown (a narrower or equal one removes or keeps, never adds).
 - **cancelled**: the person declined, dismissed the sheet (Escape, outside), cancelled the wallet's password
   prompt, or the app closed.
 - **bad_request**: a param missing or of the wrong type; a `module` that fails the check; a `scope` that is
@@ -234,14 +238,15 @@ before that press.
   says so and the button reads **Confirm**; if it holds the other scope, the sheet says what changes (**Allow
   this change**; the end time the grant already has stays).
 - **Only what was shown is granted.** At the press the view sends back the wallet, module, scope and network it
-  showed, and what the module held. The backend grants only if the open wallet, its network and what the module
-  holds are still exactly that, and refuses (the request stays, the sheet says why) if not. A wallet on mainnet
-  is never granted.
+  showed, what the module held (scope and the date it ends) and the choice of how long, with the date shown beside
+  90 days. The backend grants only if the open wallet, its network, what the module holds and that date are still
+  exactly that, and refuses (the request stays, the sheet says why) if not: 90 days from the press can fall on the
+  next day than the sheet showed, and then the sheet shows the new date. A wallet on mainnet is never granted.
 - Answered exactly once. One request waits at a time; `intents_module` gives up on it after 10 minutes; if the
   app closes first it is `cancelled`, except a grant already going out, which is answered with how it went.
 - **Not a standing approval in the LIP's sense.** The draft LIP for action intents puts standing approvals
   (a grant that outlives the request) out of scope, and this intent creates one: a grant that holds until the
-  person revokes it. This app does not claim conformance to that LIP. It borrows from it the attested
+  person revokes it, or, by default, for 90 days. This app does not claim conformance to that LIP. It borrows from it the attested
   requester shown apart from the claims, a purpose in the requester's words, refusing when what is shown
   differs from what is granted, and a prompt that says what the requester receives.
 - Not a hand-off: it is answered when the person has decided, not on arrival.
@@ -358,13 +363,18 @@ have upstream yet. This app is built for them already; nothing here forks them.
      and `revoke_automation(wallet, module)` (`module` "" revokes every grant on the wallet): custodian
      only, `{ ok }` or `{ ok: false, error }`.
    - `automation_status()` → `{ grants: [{ wallet, module, scope, grantedAt, expiresAt?, hot: true, open }],
-     dropped: [{ wallet, module, scope, why }], unsaved: [grant] }`. `unsaved`: revoked, but the backend
+     dropped: [{ wallet, module, scope, why }], unsaved: [grant], expired: [{ wallet, module, scope, grantedAt,
+     expiresAt }] }`. `unsaved`: revoked, but the backend
      could not write `automation.json`, so the grant comes back at its next start; `dropped`: taken away
-     because the wallet now under that name has another address, or it was made before grants carried one.
+     because the wallet now under that name has another address, or it was made before grants carried one;
+     `expired`: reached their end, admit nothing, kept (saved) until granted again, revoked or dismissed
+     (`revoke_automation` dismisses), or the wallet is forgotten. A backend without `expired` lists none; this app
+     also counts a grant past its end, by its own clock, as ended.
    - the `automation_changed` event.
    - a grant is tied to the wallet's address, not its name, and `grant_automation` needs that wallet open;
-     granting a module again replaces its grant, **end time included**, so this app sends the end it has
-     again (as a whole number of seconds: a float is refused).
+     granting a module again replaces its grant, **end time included**. The app always sends an end
+     explicitly (as a whole number of seconds: a float is refused): 90 days from the press by default, the end it
+     has when the person keeps it, and none for "No end date".
    - **The engine.** What the sheets say, that a granted module's payouts "still wait for you to confirm
      them", is true only when no other module can build and commit a transaction itself. That is the
      engine fork at `f40ff07` or later (`create_transaction`, `commit_transaction`, `dispose_transaction`
@@ -411,21 +421,36 @@ also sends the payouts it built, with no one confirming. `monero_wallet_backend`
 ("Needs from the backend", 3); this app shows them and makes them.
 
 - **Hot, everywhere.** A wallet with a grant says "Hot · automated by <module>. Its funds are at risk
-  while it is open." on its card, with **Revoke**. Open, it has a red **HOT** badge in the title and,
-  on every tab, a notice saying which module uses it for what, without anyone confirming, and to keep
-  in it only what the duties need, with **Revoke** (every grant on it). Settings lists each grant with
-  its scope and when it was granted, each with its own Revoke. Wherever a grant is made or revoked, one
+  while it is open." on its card. Open, it has a red **HOT** badge in the title and,
+  on every tab, a notice saying which module uses it for what, until when, without anyone confirming, and to keep
+  in it only what the duties need, with **Renew** and **Revoke** (every grant on it). Settings lists each grant with
+  its scope and when it was granted, each with its own Renew and Revoke. Wherever a grant is made or revoked, one
   sentence says what revoking cannot undo: the module may keep the wallet's view key (it still sees what
   the wallet receives) and anything it already signed or sent. The list is read when a wallet opens,
   on every refresh and on `automation_changed`; a read that fails keeps what is shown, so a hot wallet
   is never shown cold for want of an answer.
+- **Access ends, and the account says when.** Access lasts **90 days** unless the person picks **No end date**
+  (the choice is on the review sheet and on Settings' grant sheet, see below). The wallet carries a label
+  wherever it is shown: its card in the Wallets list, a line under the open wallet's title, its notice, and its
+  row in Settings. It says which module may use it and: **until 20 Mar 2027**, **ends in 5 days** (from 14 days
+  before the end, in a warning colour; from 3 days, in red and bold), **no end date**, or **ended on 2 Mar 2027**,
+  with **Renew** and **Revoke** next to it. A Renew that is greyed says why: a grant is only made on a wallet
+  you have unlocked. **After the end** the module can no longer sign with the wallet and nothing else it could do
+  works: the wallet is no longer hot because of it. The app says so (a notice on the open wallet, a row in
+  Settings, a line on the card) and offers **Renew** and **Dismiss** (the backend keeps it listed until then,
+  saved, so it survives a restart). Dates are `20 Mar 2027`: English, in the machine's time zone, whatever the
+  locale. The decisions (what the label says, its state, the dates, 90 days of seconds from the press) are
+  `src/access_end.*`, tested in `tests/access_end_test.cpp` with the clock and the zone passed in; the view only
+  lays them out. Every label line is one line that elides at its end, so a refresh does not move the page.
 - **Granting.** Settings → **Let a module use this wallet** opens a sheet on the **open** wallet only
   (the person unlocked it: for another, close this one and open that). It takes the module's name, the
-  scope (duties first; what each lets the module do, said under it), a warning that the funds are at
+  scope (duties first; what each lets the module do, said under it), how long (**90 days, until 20 Mar 2027**,
+  chosen; **No end date**: "Access lasts until you remove it."; and, when the module already holds the wallet with
+  an end, **Keep its end**), a warning that the funds are at
   risk and that what the module does can't be undone, and "I understand the risk" before **Make it
   hot**. Refused on mainnet, here and in the backend slot. When the module already holds the wallet, the
-  sheet says what it holds and until when, and **keeps its end date** (a checkbox, ticked) unless the
-  person unticks it: granting again would otherwise drop it without a word.
+  sheet says what it holds and until when: granting again replaces that, and 90 days starts from now. **Renew**
+  opens this sheet filled in with that module and its scope.
 - **A revoke that is not saved.** If the backend cannot write the revoke to disk it says so: the app
   shows "Revoked for now, but not saved", keeps the wallet hot, and says the grant comes back when the
   wallet backend restarts; Revoke again retries. **A grant that was dropped** (another wallet now
@@ -434,7 +459,8 @@ also sends the payouts it built, with no one confirming. `monero_wallet_backend`
   prefilled by the module's request, with the same warning: who asks as Logos reports it, the module named,
   the wallet and network, the purpose in the requester's words, and what it could do. The person only
   reviews and presses Decline or **Allow, and make it hot**; a closed wallet goes straight to its password
-  prompt first. Settings → Let a module use this wallet keeps working as it is.
+  prompt first, and how long is the one choice on it (90 days by default). Settings → Let a module use this wallet
+  works as it did, with the same choice.
 - Testnet only, and nothing more than this: Logos core's per-method permissions replace it before
   mainnet.
 

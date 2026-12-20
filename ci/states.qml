@@ -159,8 +159,8 @@ Item {
         property string automateReply: ""
         signal automateRequested(string request)
         signal automateExpired(string request)
-        function approveAutomate(request, wallet, module, scope, network, held) {
-            note("approveAutomate", [request, wallet, module, scope, network, held])
+        function approveAutomate(request, wallet, module, scope, network, held, heldEnd, end, newEnd) {
+            note("approveAutomate", [request, wallet, module, scope, network, held, heldEnd, end, newEnd])
             if (automateReply === "") automateJson = ""
             return automateReply
         }
@@ -178,7 +178,7 @@ Item {
         // `automationReply` ("" done).
         property string automationJson: ""
         property string automationReply: ""
-        function grantAutomation(module, scope, keepEnd) { note("grantAutomation", [module, scope, keepEnd]); return automationReply }
+        function grantAutomation(module, scope, end, shownEnd) { note("grantAutomation", [module, scope, end, shownEnd]); return automationReply }
         function revokeAutomation(wallet, module) { note("revokeAutomation", [wallet, module]); return automationReply }
         // The backend's asks to other apps, as the tests answer them.
         property string nodeAskJson: "{}"
@@ -265,9 +265,42 @@ Item {
         fake.shareRequested(r.request)
     }
 
+    // What the backend says of a grant's end (access_end.h decides it; the view only lays it out).
+    readonly property var ends: ({
+        none: { state: "none", text: "no end date", date: "" },
+        later: { state: "later", text: "until 20 Mar 2027", date: "20 Mar 2027" },
+        soon: { state: "soon", text: "ends in 9 days", date: "29 Dec 2026" },
+        urgent: { state: "urgent", text: "ends in 2 days", date: "22 Dec 2026" },
+        ended: { state: "ended", text: "ended on 17 Dec 2026", date: "17 Dec 2026" } })
+    readonly property var newEnd: ({ date: "20 Mar 2027", text: "until 20 Mar 2027" })
+    // A grant as automation_status() lists it, with the label the app puts on its end.
+    function grant(o) {
+        var g = { wallet: "w", module: "zxmr_module", scope: "duties", grantedAt: 1765500000, hot: true, open: true }
+        for (var k in o) g[k] = o[k]
+        g.end = ends[g.endState || "none"]
+        if (g.endState && g.endState !== "none") g.expiresAt = 1800000000
+        delete g.endState
+        return g
+    }
+    // automation_status() as the app publishes it: grants in force, grants that ended, and one line a wallet.
+    function auto(grants, ended) {
+        var expired = (ended || []).map(function (e) { var g = grant(e); g.hot = false; g.end = ends.ended; g.expiresAt = 1797000000; return g })
+        var rank = { none: 0, later: 1, soon: 2, urgent: 3 }, by = {}, summaries = {}
+        grants.forEach(function (g) {
+            var b = by[g.wallet] || (by[g.wallet] = { first: g, n: 0 })
+            b.n += 1
+            if (rank[g.end.state] > rank[b.first.end.state]) b.first = g
+        })
+        for (var w in by) summaries[w] = { line: by[w].first.module + (by[w].n > 1 ? " and " + (by[w].n - 1) + " more" : "") + " may use it · " + by[w].first.end.text,
+                                           state: by[w].first.end.state, module: by[w].first.module }
+        expired.forEach(function (g) {
+            if (!summaries[g.wallet]) summaries[g.wallet] = { line: g.module + "'s access ended on " + g.end.date, state: "ended", module: g.module }
+        })
+        return JSON.stringify({ supported: true, grants: grants, expired: expired, dropped: [], newEnd: newEnd, summaries: summaries })
+    }
     // A module's request to use a wallet, as the backend holds it once it took it.
     function automateAsk(o) {
-        var r = { request: "m1", requester: "zxmr_backend", wallet: "w", module: "zxmr_module", scope: "duties", purpose: "" }
+        var r = { request: "m1", requester: "zxmr_backend", wallet: "w", module: "zxmr_module", scope: "duties", purpose: "", held: "", newEnd: newEnd }
         for (var k in o) r[k] = o[k]
         fake.automateJson = JSON.stringify(r)
         fake.automateRequested(r.request)
@@ -1222,30 +1255,81 @@ Item {
             fake.historyJson = ""; fake.receiveJson = ""
             scene.walletsBefore = fake.walletsJson
             fake.walletsJson = JSON.stringify([{ name: "w", network: "stagenet" }, { name: "till", network: "stagenet" }])
-            fake.automationJson = JSON.stringify({ supported: true, grants: [{ wallet: "till", module: "zxmr_module", scope: "duties",
-                                                                                grantedAt: 1765500000, hot: true, open: false }] })
+            fake.automationJson = scene.auto([scene.grant({ wallet: "till", endState: "later", open: false })])
         },
         // ---- automation (testnet only): a module using one wallet without anyone confirming ----
         function (v) {
-            expect("a hot wallet says so on its card, in red, with Revoke, and what revoking cannot undo",
-                   [shown("walletHot_till"), prop("walletHot_till", "text"), shown("revokeWallet_till"), shown("walletHot_w"), shown("revokeWallet_w")],
-                   [true, "Hot · automated by zxmr_module. Its funds are at risk while it is open. " + scene.limits, true, false, false])
-            expect("...not in the title while another is open, or none", [shown("hotBadge"), shown("hotNotice")], [false, false])
-            click("revokeWallet_till")
+            expect("a hot wallet says so on its card, in red, with what revoking cannot undo",
+                   [shown("walletHot_till"), prop("walletHot_till", "text"), shown("walletHot_w")],
+                   [true, "Hot · automated by zxmr_module. Its funds are at risk while it is open. " + scene.limits, false])
+            expect("...and which module may use it, and until when",
+                   [prop("accessWho_till_zxmr_module", "text"), prop("accessEnd_till_zxmr_module", "text")],
+                   ["zxmr_module may use this wallet", "Until 20 Mar 2027"])
+            expect("...with Renew and Revoke next to it; Renew is greyed on a closed wallet, and says why",
+                   [shown("accessRenew_till_zxmr_module"), prop("accessRenew_till_zxmr_module", "enabled"), shown("revokeWallet_till_zxmr_module"),
+                    prop("revokeWallet_till_zxmr_module", "enabled"), prop("accessRenewWhy_till_zxmr_module", "text")],
+                   [true, false, true, true, "Open this wallet to renew it: access is only given on a wallet you have unlocked."])
+            expect("...not in the title while another is open, or none", [shown("hotBadge"), shown("hotNotice"), shown("walletAccessLine")], [false, false, false])
+            click("revokeWallet_till_zxmr_module")
         },
         function (v) {
-            expect("Revoke on the card takes every grant on that wallet away", fake.last("revokeAutomation"), ["revokeAutomation", "till", ""])
-            fake.automationJson = JSON.stringify({ supported: true, grants: [{ wallet: "w", module: "zxmr_module", scope: "duties+payouts",
-                                                                                grantedAt: 1765500000, hot: true, open: true }] })
+            expect("Revoke on the card takes that module's grant on that wallet away", fake.last("revokeAutomation"), ["revokeAutomation", "till", "zxmr_module"])
+            // The label turns to a warning 14 days before the end, and a strong one 3 days before: the colour and weight change, the height does not.
+            scene.later = { color: String(prop("accessEnd_till_zxmr_module", "color")), weight: find(v, "accessEnd_till_zxmr_module", 0).font.weight,
+                            h: find(v, "walletCard_till", 0).height }
+            fake.automationJson = scene.auto([scene.grant({ wallet: "till", endState: "soon", open: false })])
+        },
+        function (v) {
+            scene.soon = { color: String(prop("accessEnd_till_zxmr_module", "color")), weight: find(v, "accessEnd_till_zxmr_module", 0).font.weight,
+                           h: find(v, "walletCard_till", 0).height }
+            expect("14 days or fewer: the words say how long, in a warning tone", [prop("accessEnd_till_zxmr_module", "text"), scene.soon.color !== scene.later.color],
+                   ["Ends in 9 days", true])
+            fake.automationJson = scene.auto([scene.grant({ wallet: "till", endState: "urgent", open: false })])
+        },
+        function (v) {
+            var urgent = { color: String(prop("accessEnd_till_zxmr_module", "color")), weight: find(v, "accessEnd_till_zxmr_module", 0).font.weight,
+                           h: find(v, "walletCard_till", 0).height }
+            expect("3 days or fewer: stronger, in red and bold", [prop("accessEnd_till_zxmr_module", "text"), urgent.color !== scene.soon.color, urgent.color !== scene.later.color,
+                   urgent.weight > scene.soon.weight, scene.soon.weight === scene.later.weight], ["Ends in 2 days", true, true, true, true])
+            expect("...and the card keeps its height through all three, so the page does not jump", [scene.later.h === scene.soon.h, scene.soon.h === urgent.h], [true, true])
+            fake.automationJson = scene.auto([scene.grant({ wallet: "till", endState: "none", open: false })])
+        },
+        function (v) {
+            expect("no end date: said so", [prop("accessEnd_till_zxmr_module", "text"), prop("accessRenew_till_zxmr_module", "text")], ["No end date", "Set an end date"])
+            // The same JSON again, as a refresh gives it: nothing moves.
+            var before = find(v, "walletCard_till", 0).height
+            var json = fake.automationJson
+            fake.automationJson = ""
+            fake.automationJson = json
+            expect("a refresh that says the same moves nothing", find(v, "walletCard_till", 0).height, before)
+            // It ended: no longer hot, and said so.
+            fake.automationJson = scene.auto([], [{ wallet: "till", endState: "ended", open: false }])
+        },
+        function (v) {
+            expect("an ended grant is not hot: no hot line, no Revoke", [shown("walletHot_till"), shown("revokeWallet_till_zxmr_module")], [false, "<no revokeWallet_till_zxmr_module>"])
+            expect("...it says access ended on the day, and that the module can no longer sign",
+                   [prop("accessWho_till_zxmr_module", "text"), prop("accessEnd_till_zxmr_module", "text"), prop("accessEnded_till_zxmr_module", "text")],
+                   ["zxmr_module had access", "Ended on 17 Dec 2026", "Access ended. zxmr_module can no longer sign with this wallet."])
+            expect("...offering Renew (greyed on a closed wallet, with its reason) and Dismiss",
+                   [prop("accessRenew_till_zxmr_module", "text"), prop("accessRenew_till_zxmr_module", "enabled"), prop("accessRevoke_till_zxmr_module", "text"),
+                    prop("accessRevoke_till_zxmr_module", "enabled"), shown("accessRenewWhy_till_zxmr_module")], ["Renew", false, "Dismiss", true, true])
+            click("accessRevoke_till_zxmr_module")
+        },
+        function (v) {
+            expect("Dismiss tells the backend to forget it", fake.last("revokeAutomation"), ["revokeAutomation", "till", "zxmr_module"])
+            fake.automationJson = scene.auto([scene.grant({ wallet: "w", scope: "duties+payouts", endState: "later" })])
             scene.walletOpen()
         },
         function (v) {},
         function (v) {
             expect("open, a hot wallet is badged in the title", [shown("hotBadge"), prop("hotBadge", "text")], [true, "HOT"])
-            expect("...and says so under it, with what the module does and Revoke",
-                   [shown("hotNotice"), prop("hotNotice", "title"), prop("hotNotice", "message").indexOf("zxmr_module uses it for its duties and its payouts, without anyone confirming") > 0,
-                    prop("hotNotice", "message").indexOf("Its funds are at risk") > 0, shown("hotRevokeButton")],
-                   [true, "Hot · automated by zxmr_module", true, true, true])
+            expect("...with the one line that says which module may use it and until when, under the title",
+                   [shown("walletAccessLine"), prop("walletAccessLine", "text"), scene.inOrder(["walletSubtitle", "walletAccessLine"])],
+                   [true, "zxmr_module may use it · until 20 Mar 2027", "in order"])
+            expect("...and says so under it, with what the module does, until when, and Renew and Revoke",
+                   [shown("hotNotice"), prop("hotNotice", "title"), prop("hotNotice", "message").indexOf("zxmr_module uses it for its duties and its payouts (until 20 Mar 2027), without anyone confirming") > 0,
+                    prop("hotNotice", "message").indexOf("Its funds are at risk") > 0, shown("hotRevokeButton"), prop("hotRenewButton", "text"), prop("hotRenewButton", "enabled")],
+                   [true, "Hot · automated by zxmr_module", true, true, true, "Renew", true])
             v.selectTab(4)
         },
         function (v) {
@@ -1254,7 +1338,9 @@ Item {
             expect("...and says what revoking cannot undo: the view key it may keep, and what it already signed or sent",
                    [prop("hotNotice", "message").indexOf(scene.limits) > 0, prop("revokeLimits_zxmr_module", "text")],
                    [true, scene.limits])
-            expect("Settings lists the grant, with its own Revoke, and offers another", [shown("revokeGrant_zxmr_module"), shown("automateOpen")], [true, true])
+            expect("Settings lists the grant, with its end and its own Renew and Revoke, and offers another",
+                   [shown("revokeGrant_zxmr_module"), shown("accessRenew_settings_w_zxmr_module"), prop("accessEnd_settings_w_zxmr_module", "text"), shown("automateOpen")],
+                   [true, true, "Until 20 Mar 2027", true])
             click("revokeGrant_zxmr_module")
         },
         function (v) {
@@ -1266,8 +1352,7 @@ Item {
             expect("a refused revoke says why, and the badge stays", [prop("hotNotice", "message").indexOf("Not authorized") > 0, shown("hotBadge")], [true, true])
             // Revoked in the backend's memory but not written down: it comes back at its restart, so it stays hot.
             fake.automationReply = "Revoked for now, but not saved: the grant comes back when the wallet backend restarts. Revoke again to try saving it. (disk full)"
-            fake.automationJson = JSON.stringify({ supported: true, grants: [{ wallet: "w", module: "zxmr_module", scope: "duties+payouts",
-                                                                                grantedAt: 1765500000, hot: true, open: true, unsaved: true }] })
+            fake.automationJson = scene.auto([scene.grant({ wallet: "w", scope: "duties+payouts", endState: "later", unsaved: true })])
             click("hotRevokeButton")
         },
         function (v) {
@@ -1278,15 +1363,38 @@ Item {
                    [true, true, true, true, true, true])
             expect("...Settings says so on its row, and still offers Revoke", [shown("revokeGrant_zxmr_module"), shown("revokeLimits_zxmr_module")], [true, true])
             fake.automationReply = ""
-            fake.automationJson = JSON.stringify({ supported: true, grants: [] })
+            // Ending soon: the line, the notice and the row all say so, and Renew opens the grant sheet for that module.
+            fake.automationJson = scene.auto([scene.grant({ wallet: "w", scope: "duties+payouts", endState: "urgent" })])
+        },
+        function (v) {
+            expect("ending in 2 days: the title's line, the notice and Settings say so",
+                   [prop("walletAccessLine", "text"), prop("hotNotice", "message").indexOf("(ends in 2 days), without anyone confirming") > 0, prop("accessEnd_settings_w_zxmr_module", "text")],
+                   ["zxmr_module may use it · ends in 2 days", true, "Ends in 2 days"])
+            click("hotRenewButton")
+        },
+        function (v) {
+            expect("Renew opens the grant sheet for that module, with its scope and 90 days chosen",
+                   [prop("automateSheet", "opened"), prop("automateSheet", "title"), prop("automateModuleField", "text"), prop("automateScope_payouts", "checked"),
+                    prop("automateEnd_days", "checked"), prop("automateEnd_days", "text")],
+                   [true, "Renew access", "zxmr_module", true, true, "90 days, until 20 Mar 2027"])
+            expect("...it can keep the end it has, or have none",
+                   [prop("automateEnd_keep", "visible"), prop("automateEnd_keep", "text"), prop("automateEnd_none", "text"), prop("automateEndNone", "text")],
+                   [true, "Keep its end, ends in 2 days", "No end date", "Access lasts until you remove it."])
+            find(v, "automateSheet", 0).close()
+            fake.automationReply = ""
+            fake.automationJson = scene.auto([])
             click("automateOpen")
         },
         function (v) {
             expect("the grant sheet: on the open wallet, with a warning", [prop("automateSheet", "opened"), prop("automateWalletLine", "text"),
-                   shown("automateWarning"), prop("automateWarning", "title"), shown("automateMainnet")],
-                   [true, "w · stagenet", true, "This wallet's funds are at risk", false])
+                   shown("automateWarning"), prop("automateWarning", "title"), shown("automateMainnet"), prop("automateSheet", "title")],
+                   [true, "w · stagenet", true, "This wallet's funds are at risk", false, "Automate this wallet"])
             expect("...duties first, its payouts still confirmed", [prop("automateScope_duties", "checked"),
                    prop("automateWarning", "message").indexOf("only its payouts still wait for you to confirm them") > 0], [true, true])
+            expect("...90 days chosen, with the date it ends on beside it; or no end date, in one plain sentence",
+                   [prop("automateEnd_days", "checked"), prop("automateEnd_days", "text"), prop("automateEnd_none", "checked"), prop("automateEndNone", "text"),
+                    shown("automateEnd_keep")],
+                   [true, "90 days, until 20 Mar 2027", false, "Access lasts until you remove it.", false])
             expect("...nothing granted without a module and the acknowledgement", prop("automateGrant", "enabled"), false)
             setText("automateModuleField", "zxmr_module")
         },
@@ -1314,39 +1422,59 @@ Item {
         },
         function (v) {},
         function (v) {
-            expect("granted: the module and scope, and the sheet goes", [fake.last("grantAutomation"), prop("automateSheet", "visible")],
-                   [["grantAutomation", "zxmr_module", "duties+payouts", true], false])
-            // Granting a module that holds the wallet again: what it holds is shown, and its end date stays unless dropped.
-            fake.automationJson = JSON.stringify({ supported: true, grants: [{ wallet: "w", module: "zxmr_module", scope: "duties",
-                                                                                grantedAt: 1765500000, expiresAt: 4102444800, hot: true, open: true }] })
+            expect("granted: the module, scope, 90 days and the date shown beside it, and the sheet goes",
+                   [fake.last("grantAutomation"), prop("automateSheet", "visible")],
+                   [["grantAutomation", "zxmr_module", "duties+payouts", "days", "20 Mar 2027"], false])
+            // Granting a module that holds the wallet again: what it holds is shown, and its end can be kept.
+            fake.automationJson = scene.auto([scene.grant({ wallet: "w", endState: "later" })])
             click("automateOpen")
         },
         function (v) {
             setText("automateModuleField", "relay_module")
         },
         function (v) {
-            expect("another module, which holds nothing: no end date offered", [shown("automateHeldLine"), shown("automateKeepEnd")], [false, false])
+            expect("another module, which holds nothing: no end to keep offered", [shown("automateHeldLine"), shown("automateEnd_keep")], [false, false])
+            find(v, "automateEnd_none", 0).clicked()
+        },
+        function (v) {
+            expect("...no end date chosen", prop("automateEnd_none", "checked"), true)
             setText("automateModuleField", "zxmr_module")
         },
         function (v) {
-            expect("a module that holds it with an end: what it holds and when it ends, with the end kept",
-                   [shown("automateHeldLine"), prop("automateHeldLine", "text").indexOf("zxmr_module already has its duties on this wallet, until ") === 0,
-                    prop("automateHeldLine", "text").slice(-24), shown("automateKeepEnd"), prop("automateKeepEnd", "checked")],
-                   [true, true, " Granting again replaces that.".slice(-24), true, true])
-            expect("...the end date is on the checkbox", prop("automateKeepEnd", "text").indexOf("Keep its end date, ") === 0, true)
+            expect("a module that holds it with an end: what it holds and until when, with the end it has offered, and 90 days chosen again",
+                   [shown("automateHeldLine"), prop("automateHeldLine", "text"), shown("automateEnd_keep"), prop("automateEnd_keep", "text"),
+                    prop("automateEnd_days", "checked"), prop("automateEnd_keep", "checked")],
+                   [true, "zxmr_module already has its duties on this wallet (until 20 Mar 2027). Granting again replaces that.", true,
+                    "Keep its end, until 20 Mar 2027", true, false])
             find(v, "automateUnderstood", 0).checked = true
             click("automateGrant")
         },
         function (v) {},
         function (v) {
-            expect("granted again: asks for its end to be kept", fake.last("grantAutomation"), ["grantAutomation", "zxmr_module", "duties", true])
+            expect("renewing starts at 90 days from now, not at the end it had", fake.last("grantAutomation"), ["grantAutomation", "zxmr_module", "duties", "days", "20 Mar 2027"])
             click("automateOpen")
         },
         function (v) {
             setText("automateModuleField", "zxmr_module")
         },
         function (v) {
-            find(v, "automateKeepEnd", 0).checked = false
+            find(v, "automateEnd_keep", 0).clicked()
+            find(v, "automateUnderstood", 0).checked = true
+        },
+        function (v) {
+            expect("keeping the end it has: chosen", [prop("automateEnd_keep", "checked"), prop("automateEnd_days", "checked")], [true, false])
+            click("automateGrant")
+        },
+        function (v) {},
+        function (v) {
+            expect("kept: the choice, with the date it has", fake.last("grantAutomation"), ["grantAutomation", "zxmr_module", "duties", "keep", "20 Mar 2027"])
+            click("automateOpen")
+        },
+        function (v) {
+            setText("automateModuleField", "zxmr_module")
+        },
+        function (v) {
+            find(v, "automateEnd_none", 0).clicked()
             find(v, "automateUnderstood", 0).checked = true
         },
         function (v) {
@@ -1354,18 +1482,40 @@ Item {
         },
         function (v) {},
         function (v) {
-            expect("with the end date unticked, it is dropped", fake.last("grantAutomation"), ["grantAutomation", "zxmr_module", "duties", false])
-            // A module with no end date: nothing to keep, nothing asked.
-            fake.automationJson = JSON.stringify({ supported: true, grants: [{ wallet: "w", module: "zxmr_module", scope: "duties",
-                                                                                grantedAt: 1765500000, hot: true, open: true }] })
+            expect("no end date: no date goes with it", fake.last("grantAutomation"), ["grantAutomation", "zxmr_module", "duties", "none", ""])
+            // A module with no end date: nothing to keep.
+            fake.automationJson = scene.auto([scene.grant({ wallet: "w" })])
             click("automateOpen")
         },
         function (v) {
             setText("automateModuleField", "zxmr_module")
         },
         function (v) {
-            expect("a grant with no end: said so, and no checkbox", [prop("automateHeldLine", "text").indexOf("with no end date") > 0, shown("automateKeepEnd")], [true, false])
+            expect("a grant with no end: said so, and no end to keep", [prop("automateHeldLine", "text").indexOf("(no end date)") > 0, shown("automateEnd_keep")], [true, false])
             expect("the grant sheet says what revoking cannot undo", prop("automateWarning", "message").indexOf(scene.limits) > 0, true)
+            find(v, "automateSheet", 0).close()
+            // Its access ended: a notice under the title, offering Renew and Dismiss; the wallet is no longer hot.
+            fake.automationJson = scene.auto([], [{ wallet: "w", scope: "duties+payouts" }])
+        },
+        function (v) {
+            expect("an ended grant on the open wallet: not hot, no badge", [shown("hotBadge"), shown("hotNotice")], [false, false])
+            expect("...the title's line and a notice say access ended, and that the module can no longer sign with it",
+                   [prop("walletAccessLine", "text"), shown("endedNotice"), prop("endedNotice", "title"), prop("endedNotice", "message").indexOf("zxmr_module can no longer sign with this wallet") > 0],
+                   ["zxmr_module's access ended on 17 Dec 2026", true, "zxmr_module's access ended on 17 Dec 2026", true])
+            expect("...with Renew and Dismiss", [prop("endedRenewButton", "text"), prop("endedRenewButton", "enabled"), prop("endedDismissButton", "text"), prop("endedDismissButton", "enabled")],
+                   ["Renew", true, "Dismiss", true])
+            expect("...Settings lists it too, as ended", [shown("accessRenew_settings_w_zxmr_module"), prop("accessEnd_settings_w_zxmr_module", "text")], [true, "Ended on 17 Dec 2026"])
+            click("endedDismissButton")
+        },
+        function (v) {
+            expect("Dismiss tells the backend", fake.last("revokeAutomation"), ["revokeAutomation", "w", "zxmr_module"])
+            click("endedRenewButton")
+        },
+        function (v) {
+            expect("Renew opens the grant sheet for that module, 90 days chosen, and says its access ended",
+                   [prop("automateSheet", "opened"), prop("automateModuleField", "text"), prop("automateScope_payouts", "checked"), prop("automateEnd_days", "checked"),
+                    prop("automateEndedLine", "text")],
+                   [true, "zxmr_module", true, true, "zxmr_module's access to this wallet ended on 17 Dec 2026."])
             find(v, "automateSheet", 0).close()
             // A grant the backend took away because another wallet is under its name, or that predates wallet addresses.
             fake.automationJson = JSON.stringify({ supported: true, grants: [], dropped: [
@@ -1446,8 +1596,10 @@ Item {
                    scene.inOrder(["automateAskWarning", "automateAskApprove"])], [true, "This wallet's funds are at risk", "in order"])
             expect("...which is the only box: the two names are one plain line of text, not a notice", scene.notices("automateAskSheet"), ["automateAskWarning"])
             expect("...and the warning says what revoking cannot undo", prop("automateAskWarning", "message").indexOf(scene.limits) > 0, true)
-            expect("...read-only: no text field, radio, switch or checkbox to fill (and the count does see them: the grant sheet has some)",
-                   [scene.controls("automateAskSheet"), scene.controls("automateSheet") >= 4], [0, true])
+            expect("...nothing to fill in but one choice: how long, 90 days (chosen, with its date) or no end date; no text field or checkbox",
+                   [scene.controls("automateAskSheet"), scene.controls("automateSheet") >= 4, prop("automateAskEnd_days", "checked"), prop("automateAskEnd_days", "text"),
+                    prop("automateAskEnd_none", "checked"), prop("automateAskEndNone", "text"), shown("automateAskEndChange")],
+                   [2, true, true, "90 days, until 20 Mar 2027", false, "Access lasts until you remove it.", false])
             expect("...two buttons: Decline, and an explicit approve", [prop("automateAskDecline", "text"), prop("automateAskApprove", "text"),
                    prop("automateAskApprove", "enabled"), shown("automateAskSwitch")], ["Decline", "Allow, and make it hot", true, false])
             expect("...nothing was approved by showing it", [fake.count("approveAutomate"), fake.count("declineAutomate")], [0, 0])
@@ -1455,8 +1607,8 @@ Item {
         },
         function (v) {},
         function (v) {
-            expect("approving sends back exactly what the sheet showed: wallet, module, scope, network, and what is held",
-                   fake.last("approveAutomate"), ["approveAutomate", "m2", "w", "zxmr_module", "duties", "stagenet", ""])
+            expect("approving sends back exactly what the sheet showed: wallet, module, scope, network, what is held, and the choice with its date",
+                   fake.last("approveAutomate"), ["approveAutomate", "m2", "w", "zxmr_module", "duties", "stagenet", "", "", "days", "20 Mar 2027"])
             expect("...answered: the sheet goes, declining nothing", [prop("automateAskSheet", "visible"), fake.count("declineAutomate")], [false, 0])
             scene.automateAsk({ request: "m3", requester: "zxmr_module", scope: "duties+payouts" })
         },
@@ -1479,19 +1631,72 @@ Item {
         function (v) {
             expect("dismissing it (Escape, or outside) declines it", [fake.last("declineAutomate"), fake.count("declineAutomate"), fake.count("approveAutomate")],
                    [["declineAutomate", "m4"], 2, 1])
-            // The module already holds exactly this.
-            fake.automationJson = JSON.stringify({ supported: true, grants: [{ wallet: "w", module: "zxmr_module", scope: "duties", grantedAt: 1765500000, hot: true, open: true }] })
-            scene.automateAsk({ request: "m5", scope: "duties" })
+            // The module already holds exactly this: a renewal.
+            fake.automationJson = scene.auto([scene.grant({ endState: "soon" })])
+            scene.automateAsk({ request: "m5", scope: "duties", held: "duties", heldEnd: scene.ends.soon, heldKey: "29 Dec 2026" })
         },
         function (v) {
-            expect("a grant already held exactly: said, and the button confirms", [prop("automateAskHeldLine", "text"), prop("automateAskApprove", "text")],
-                   ["“zxmr_module” already has exactly this on this wallet. Nothing changes; confirming only tells the asking app.", "Confirm"])
+            expect("a grant already held exactly is a renewal: said, the end now and the end after, and the button renews",
+                   [prop("automateAskHeldLine", "text"), prop("automateAskEndChange", "text"), prop("automateAskApprove", "text")],
+                   ["“zxmr_module” already has exactly this on this wallet. Allowing this renews it.",
+                    "Its access now: ends in 9 days. After you allow this: until 20 Mar 2027.", "Renew"])
+            find(v, "automateAskEnd_none", 0).clicked()
+        },
+        function (v) {
+            expect("...choosing no end date changes what the sheet says follows", [prop("automateAskEndChange", "text"), prop("automateAskEnd_none", "checked"),
+                   prop("automateAskEnd_days", "checked")], ["Its access now: ends in 9 days. After you allow this: no end date.", true, false])
+            click("automateAskEnd_days")
+        },
+        function (v) {
+            expect("...and 90 days again", prop("automateAskEndChange", "text"), "Its access now: ends in 9 days. After you allow this: until 20 Mar 2027.")
             click("automateAskApprove")
         },
         function (v) {},
         function (v) {
-            expect("...the backend is told what is held", fake.last("approveAutomate"), ["approveAutomate", "m5", "w", "zxmr_module", "duties", "stagenet", "duties"])
-            scene.automateAsk({ request: "m6", scope: "duties+payouts" })
+            expect("...the backend is told what is held, until when, and the choice with the date shown",
+                   fake.last("approveAutomate"), ["approveAutomate", "m5", "w", "zxmr_module", "duties", "stagenet", "duties", "29 Dec 2026", "days", "20 Mar 2027"])
+            // It held no end date: the renewal says so, and starts at 90 days.
+            fake.automationJson = scene.auto([scene.grant({ endState: "none" })])
+            scene.automateAsk({ request: "m5b", scope: "duties", held: "duties", heldEnd: scene.ends.none, heldKey: "none" })
+        },
+        function (v) {
+            expect("a grant with no end date renewed: now no end date, after 90 days", prop("automateAskEndChange", "text"),
+                   "Its access now: no end date. After you allow this: until 20 Mar 2027.")
+            find(v, "automateAskEnd_none", 0).clicked()
+        },
+        function (v) {
+            click("automateAskApprove")
+        },
+        function (v) {},
+        function (v) {
+            expect("...no end date asked for: no date goes with it, and the backend is told it held none",
+                   fake.last("approveAutomate"), ["approveAutomate", "m5b", "w", "zxmr_module", "duties", "stagenet", "duties", "none", "none", ""])
+            // Narrower than it holds: nothing widens, and it says what it can no longer do.
+            fake.automationJson = scene.auto([scene.grant({ scope: "duties+payouts", endState: "later" })])
+            scene.automateAsk({ request: "m5c", scope: "duties", held: "duties+payouts", heldEnd: scene.ends.later, heldKey: "20 Mar 2027" })
+        },
+        function (v) {
+            expect("a narrower scope: said, with the payouts it loses", [prop("automateAskHeldLine", "text"), prop("automateAskApprove", "text")],
+                   ["“zxmr_module” already uses this wallet for its duties and its payouts. Allowing this changes it to its duties, and it can no longer send payments without you.",
+                    "Allow this change"])
+            click("automateAskDecline")
+        },
+        function (v) {},
+        function (v) {
+            // It held this wallet once: its access ended.
+            fake.automationJson = scene.auto([], [{ scope: "duties" }])
+            scene.automateAsk({ request: "m5d", scope: "duties", ended: { date: "17 Dec 2026" } })
+        },
+        function (v) {
+            expect("a module whose access ended: said, not a renewal", [prop("automateAskEndedLine", "text"), shown("automateAskHeldLine"), shown("automateAskEndChange"),
+                   prop("automateAskApprove", "text")],
+                   ["“zxmr_module” had access to this wallet until it ended on 17 Dec 2026. Allowing this gives it access again.", false, false, "Allow, and make it hot"])
+            click("automateAskDecline")
+        },
+        function (v) {},
+        function (v) {
+            fake.automationJson = scene.auto([scene.grant({ endState: "later" })])
+            scene.automateAsk({ request: "m6", scope: "duties+payouts", held: "duties", heldEnd: scene.ends.later, heldKey: "20 Mar 2027" })
         },
         function (v) {
             expect("a different scope: what changes", [prop("automateAskHeldLine", "text"), prop("automateAskApprove", "text")],
@@ -1522,14 +1727,14 @@ Item {
             click("automateAskSwitch")
         },
         function (v) {
-            expect("Switch closes the open wallet, and answers nothing", [fake.count("closeWallet"), fake.count("declineAutomate")], [1, 3])
+            expect("Switch closes the open wallet, and answers nothing", [fake.count("closeWallet"), fake.count("declineAutomate")], [1, 5])
             fake.statusJson = JSON.stringify({ state: "no_wallet", activeNetwork: "stagenet" })
         },
         function (v) {},
         function (v) {
             expect("closed: the sheet goes without declining, and the named wallet's prompt comes up",
                    [prop("automateAskSheet", "visible"), fake.count("declineAutomate"), prop("openWalletSheet", "opened"), prop("openWalletName", "text")],
-                   [false, 3, true, "savings"])
+                   [false, 5, true, "savings"])
             scene.walletOpen({ wallet: "savings" })
         },
         function (v) {},
@@ -1552,7 +1757,7 @@ Item {
         },
         function (v) {},
         function (v) {
-            expect("a request intents_module gave up on leaves the screen, declining nothing", [prop("automateAskSheet", "visible"), fake.count("declineAutomate")], [false, 3])
+            expect("a request intents_module gave up on leaves the screen, declining nothing", [prop("automateAskSheet", "visible"), fake.count("declineAutomate")], [false, 5])
             scene.automateAsk({ request: "m8", wallet: "savings" })
         },
         function (v) {
@@ -1562,7 +1767,7 @@ Item {
         },
         function (v) {},
         function (v) {
-            expect("a request the backend no longer holds takes its sheet away, declining nothing", [prop("automateAskSheet", "visible"), fake.count("declineAutomate")], [false, 3])
+            expect("a request the backend no longer holds takes its sheet away, declining nothing", [prop("automateAskSheet", "visible"), fake.count("declineAutomate")], [false, 5])
             fake.statusJson = JSON.stringify({ state: "no_wallet", activeNetwork: "stagenet" })
         },
         // ---- the same intents through intents_module: the backend answers, the view shows ----
@@ -1681,7 +1886,32 @@ Item {
             scene.width = 290
         },
         function (v) {},
-        function (v) { scene.narrowCheck("the Wallets screen"); fake.lastError = ""; v.openSheet("add") },
+        function (v) {
+            scene.narrowCheck("the Wallets screen")
+            // A wallet whose module has a long name and an end in two days, and one whose access ended: the labels fit the width.
+            var longModule = "a_module_with_a_long_name_that_has_no_break_in_it_at_all_to_wrap_x"
+            fake.automationJson = scene.auto([scene.grant({ wallet: "a-wallet-with-a-long-name-for-the-shop-till", module: longModule, endState: "later", open: false })],
+                                             [{ wallet: "watch", module: longModule, open: false }])
+        },
+        function (v) {
+            var card = find(v, "walletCard_a-wallet-with-a-long-name-for-the-shop-till", 0)
+            scene.later = { h: card.height }
+            scene.narrowCheck("the Wallets screen, with a label and an ended grant")
+            expect("at a phone's width: the label, Renew and Revoke are there, and the ended one has Renew and Dismiss",
+                   [shown("accessEnd_a-wallet-with-a-long-name-for-the-shop-till_a_module_with_a_long_name_that_has_no_break_in_it_at_all_to_wrap_x"),
+                    shown("accessRevoke_watch_a_module_with_a_long_name_that_has_no_break_in_it_at_all_to_wrap_x"),
+                    shown("accessRenew_watch_a_module_with_a_long_name_that_has_no_break_in_it_at_all_to_wrap_x")], [true, true, true])
+            var longModule = "a_module_with_a_long_name_that_has_no_break_in_it_at_all_to_wrap_x"
+            fake.automationJson = scene.auto([scene.grant({ wallet: "a-wallet-with-a-long-name-for-the-shop-till", module: longModule, endState: "urgent", open: false })],
+                                             [{ wallet: "watch", module: longModule, open: false }])
+        },
+        function (v) {
+            var card = find(v, "walletCard_a-wallet-with-a-long-name-for-the-shop-till", 0)
+            expect("the label changing from later to urgent does not change the card's height", card.height, scene.later.h)
+            scene.narrowCheck("the Wallets screen, a label ending in two days")
+            fake.automationJson = scene.auto([])
+            fake.lastError = ""; v.openSheet("add")
+        },
         function (v) { scene.sheetCheck("addWalletSheet", true); v.openSheet("create") },
         function (v) { scene.sheetCheck("createWalletSheet", true); v.openSheet("seed") },
         function (v) { scene.sheetCheck("restoreSeedSheet", true); v.openSheet("keys") },
@@ -1709,6 +1939,31 @@ Item {
                 { direction: "out", amount: "0", amountXmr: "0.000000000000", feeXmr: "0.000029", timestamp: 1764520000, confirmations: 0,
                   pending: true, txid: "ab".repeat(32), destinations: [{ address: scene.payTo }] } ] })
             fake.sendRequestId = ""; fake.sendStatusJson = "{}"
+        },
+        function (v) {
+            // The open wallet is automated by a module with a long name, ending in two days.
+            fake.automationJson = scene.auto([scene.grant({ wallet: "w", module: "a_module_with_a_long_name_that_has_no_break_in_it_at_all_to_wrap_x",
+                                                           scope: "duties+payouts", endState: "later" })])
+        },
+        function (v) {
+            scene.later = { header: find(v, "headerRow", 0).height, notice: find(v, "hotNotice", 0).height }
+            scene.narrowCheck("Balance, hot")
+            fake.automationJson = scene.auto([scene.grant({ wallet: "w", module: "a_module_with_a_long_name_that_has_no_break_in_it_at_all_to_wrap_x",
+                                                           scope: "duties+payouts", endState: "urgent" })])
+        },
+        function (v) {
+            expect("at a phone's width the header and the notice keep their height as the label goes from later to urgent",
+                   [find(v, "headerRow", 0).height, find(v, "hotNotice", 0).height], [scene.later.header, scene.later.notice])
+            scene.narrowCheck("Balance, hot and ending soon")
+            expect("...the label and its buttons are on screen", [shown("walletAccessLine"), shown("hotRenewButton"), shown("hotRevokeButton")], [true, true, true])
+            fake.automationJson = scene.auto([], [{ wallet: "w", module: "a_module_with_a_long_name_that_has_no_break_in_it_at_all_to_wrap_x" }])
+        },
+        function (v) {
+            scene.narrowCheck("Balance, access ended")
+            expect("...an ended grant: the notice with Renew and Dismiss", [shown("endedNotice"), shown("endedRenewButton"), shown("endedDismissButton")], [true, true, true])
+            fake.automationJson = scene.auto([scene.grant({ wallet: "w", module: "a_module_with_a_long_name_that_has_no_break_in_it_at_all_to_wrap_x",
+                                                           scope: "duties+payouts", endState: "urgent" })],
+                                             [{ wallet: "w", module: "another_module_that_ended" }])
         },
         function (v) {
             scene.narrowCheck("Balance")
@@ -1805,6 +2060,8 @@ Item {
                    [1, ["declineAutomate", "m9"]])
         }
     ]
+    property var later: ({})
+    property var soon: ({})
     property int dismisses: 0
     property int cancels: 0
     property int takes: 0
@@ -1848,7 +2105,7 @@ Item {
         if (!d) { bad.push("no " + name); return }
         expect(name + (wantSheet ? " is a sheet at " : " is not a sheet at ") + view.item.width + " px", [d.visible, d.sheet], [true, wantSheet])
         var past = pastTheEdge(d.contentItem.parent, view.item, view.item.width)
-        if (past.length) bad.push(name + " at " + view.item.width + " px: " + past.join(", "))
+        if (past.length) bad.push(name + " at " + view.item.width + " px (step " + step + "): " + past.join(", "))
         d.close()
     }
     property int step: 0

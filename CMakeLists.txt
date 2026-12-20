@@ -20,6 +20,8 @@ logos_module(
         src/unlock_book.cpp
         src/ask_book.h
         src/ask_book.cpp
+        src/access_end.h
+        src/access_end.cpp
         src/backend_ahead.h
         src/qrcodegen.hpp
         src/qrcodegen.cpp

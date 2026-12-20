@@ -7,6 +7,7 @@
 #include <QObject>
 #include <QSet>
 #include <QString>
+#include <QTimeZone>
 #include <QTimer>
 
 #include "rep_monero_wallet_ui_source.h"
@@ -68,7 +69,7 @@ public:
     QString shareTxKey(QString request, QString password) override;
     void dismissShare(QString request) override;
     QString approveAutomate(QString request, QString wallet, QString module, QString scope, QString network,
-                            QString held) override;
+                            QString held, QString heldEnd, QString end, QString newEnd) override;
     void declineAutomate(QString request) override;
     void dismissAutomateOpen(QString request) override;
     /// intents_module's delivery, through the generated glue, which takes it from intents_module
@@ -83,7 +84,9 @@ public:
                     const QString &requester);
 
     // Automation (testnet only).
-    QString grantAutomation(QString module, QString scope, bool keepEnd) override;
+    QString grantAutomation(QString module, QString scope, QString end, QString shownEnd) override;
+    // The clock and the time zone the end dates are read by. Tests fix both; by default the system's.
+    void setClock(std::function<qint64()> now, const QTimeZone &zone);
     QString revokeAutomation(QString wallet, QString module) override;
 
     // Asks to other apps, through intents_module.
@@ -108,6 +111,11 @@ private:
     void loadBalances();
     void loadReceive();
     void loadAutomation();
+    // automationJson (and the sheet on screen) from the last answer, read by the clock now.
+    void publishAutomation();
+    QString automateSheetJson(const QJsonObject &published) const;
+    qint64 nowSecs() const;
+    QTimeZone zone() const;
     void readHistory(bool quiet);
     void syncHistoryToHeight();
     void readTick(bool all);
@@ -222,6 +230,11 @@ private:
         QString dispatch, requester, wallet, module, scope, purpose;
     } m_automate;
     QTimer m_automateExpiry;
+    // The last good automation_status() (grants, unsaved, expired, dropped): the end of each grant is
+    // re-read from it by the clock on every read, with no call.
+    QJsonObject m_automationRaw;
+    std::function<qint64()> m_clock;
+    QTimeZone m_zone;
     // An approved grant is out at monero_wallet_backend.
     bool m_granting = false;
     // aboutToUnload ran: nothing new starts, and a delivery is answered cancelled. Once the unload is

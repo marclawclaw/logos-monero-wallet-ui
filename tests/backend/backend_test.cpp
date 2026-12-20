@@ -26,8 +26,24 @@ QString automateParams(const QString &wallet = QStringLiteral("w"), const QStrin
 }
 const QString kAutomate = QStringLiteral("monero.wallet.automate");
 // What monero_wallet_backend answers a grant: the grant it recorded.
-QString granted(const QString &scope, const QString &module = QStringLiteral("zxmr_module"), const QString &wallet = QStringLiteral("w")) {
-    return QStringLiteral("{\"ok\":true,\"grant\":{\"wallet\":\"%1\",\"module\":\"%2\",\"scope\":\"%3\",\"grantedAt\":1}}").arg(wallet, module, scope);
+// `expiresAt` 0: it records no end date, as the backend answers (null).
+QString granted(const QString &scope, const QString &module = QStringLiteral("zxmr_module"), const QString &wallet = QStringLiteral("w"),
+                qint64 expiresAt = 0) {
+    return QStringLiteral("{\"ok\":true,\"grant\":{\"wallet\":\"%1\",\"module\":\"%2\",\"scope\":\"%3\",\"grantedAt\":1,\"expiresAt\":%4}}")
+        .arg(wallet, module, scope, expiresAt > 0 ? QString::number(expiresAt) : QStringLiteral("null"));
+}
+// The clock every test reads: 2026-12-20 12:00 UTC. 90 days on is 20 Mar 2027.
+constexpr qint64 kNow = 1797768000;
+constexpr qint64 kDay = 86400;
+constexpr qint64 kIn90 = kNow + 90 * kDay;
+const QString kIn90Date = QStringLiteral("20 Mar 2027");
+// The body of automation_status for one grant on w.
+QString heldGrant(const QString &module, const QString &scope, qint64 expiresAt) {
+    return QStringLiteral("{\"wallet\":\"w\",\"module\":\"%1\",\"scope\":\"%2\",\"grantedAt\":1,\"expiresAt\":%3}")
+        .arg(module, scope, expiresAt > 0 ? QString::number(expiresAt) : QStringLiteral("null"));
+}
+QString statusOf(const QStringList &grants, const QStringList &expired = {}) {
+    return QStringLiteral("{\"ok\":true,\"grants\":[%1],\"expired\":[%2]}").arg(grants.join(','), expired.join(','));
 }
 
 QStringList g_log;
@@ -115,6 +131,7 @@ private slots:
         m = new LogosModules;
         b = new MoneroWalletUiBackend;
         wallet().answer("wallet_status", kOpen);
+        b->setClock([] { return kNow; }, QTimeZone::UTC);
         g_log.clear();
         g_prev = qInstallMessageHandler(capture);
     }
@@ -1496,7 +1513,8 @@ private slots:
         QCOMPARE(shown.at(0).at(0).toString(), QStringLiteral("a1"));
         QCOMPARE(parse(b->automateJson()), (QJsonObject{{"request", "a1"}, {"requester", "zxmr_backend"}, {"wallet", "w"},
                                                         {"module", "zxmr_module"}, {"scope", "duties+payouts"},
-                                                        {"purpose", "Run zXMR's reserve"}}));
+                                                        {"purpose", "Run zXMR's reserve"}, {"held", ""},
+                                                        {"newEnd", QJsonObject{{"date", kIn90Date}, {"text", "until " + kIn90Date}}}}));
         QTest::qWait(300);
         QVERIFY(intents().responds.isEmpty());
         QCOMPARE(wallet().count("grant_automation"), 0);
@@ -1517,17 +1535,19 @@ private slots:
         start();
         wallet().answer("list_wallets", kWallets);
         wallet().answer("automation_status", "{\"ok\":true,\"grants\":[]}");
-        wallet().answer("grant_automation", granted("duties+payouts"));
+        wallet().answer("grant_automation", granted("duties+payouts", "zxmr_module", "w", kIn90));
         b->deliver("a3", kAutomate, automateParams("w", "zxmr_module", "duties+payouts"), "zxmr_backend");
         QTRY_COMPARE_WITH_TIMEOUT(b->automateJson().isEmpty(), false, 5000);
         const QJsonObject shown = parse(b->automateJson());
+        // The sheet's 90 days, with the date it showed beside it, is what is granted.
         QCOMPARE(b->approveAutomate("a3", shown.value("wallet").toString(), shown.value("module").toString(),
-                                    shown.value("scope").toString(), "stagenet", ""), QString());
+                                    shown.value("scope").toString(), "stagenet", "", "", "days",
+                                    shown.value("newEnd").toObject().value("date").toString()), QString());
         QCOMPARE(wallet().count("grant_automation"), 1);
         const FakeWalletBackend::Call *grant = nullptr;
         for (const FakeWalletBackend::Call &c : wallet().calls) if (c.method == "grant_automation") grant = &c;
         QCOMPARE(parse(grant->args.at(0).toString()),
-                 (QJsonObject{{"wallet", "w"}, {"module", "zxmr_module"}, {"scope", "duties+payouts"}}));
+                 (QJsonObject{{"wallet", "w"}, {"module", "zxmr_module"}, {"scope", "duties+payouts"}, {"expiresAt", double(kIn90)}}));
         QCOMPARE(b->automateJson(), QString());
         QTRY_COMPARE_WITH_TIMEOUT(intents().responds.size(), 1, 5000);
         const FakeIntents::Respond r = intents().responds.at(0);
@@ -1535,8 +1555,8 @@ private slots:
         QVERIFY(r.ok);
         // The values shown are the values granted are the values answered.
         QCOMPARE(parse(r.dataJson), (QJsonObject{{"wallet", shown.value("wallet")}, {"module", shown.value("module")},
-                                                {"scope", shown.value("scope")}, {"network", "stagenet"}}));
-        QCOMPARE(b->approveAutomate("a3", "w", "zxmr_module", "duties+payouts", "stagenet", ""), QStringLiteral("this request is no longer waiting"));
+                                                {"scope", shown.value("scope")}, {"network", "stagenet"}, {"expiresAt", double(kIn90)}}));
+        QCOMPARE(b->approveAutomate("a3", "w", "zxmr_module", "duties+payouts", "stagenet", "", "", "days", kIn90Date), QStringLiteral("this request is no longer waiting"));
         QCOMPARE(wallet().count("grant_automation"), 1);
     }
 
@@ -1697,7 +1717,7 @@ private slots:
         QCOMPARE(intents().responds.at(0).dispatch, QStringLiteral("a19"));
         QVERIFY(!intents().responds.at(0).ok);
         QCOMPARE(intents().responds.at(0).error, QStringLiteral("cancelled"));
-        QCOMPARE(b->approveAutomate("a19", "w", "zxmr_module", "duties", "stagenet", ""), QStringLiteral("this request is no longer waiting"));
+        QCOMPARE(b->approveAutomate("a19", "w", "zxmr_module", "duties", "stagenet", "", "", "none", ""), QStringLiteral("this request is no longer waiting"));
         QCOMPARE(wallet().count("grant_automation"), 0);
     }
 
@@ -1710,7 +1730,7 @@ private slots:
         b->deliver("a20", kAutomate, automateParams("w"), "zxmr_backend");
         QTRY_COMPARE_WITH_TIMEOUT(b->automateJson().isEmpty(), false, 5000);
         // Nothing can be approved before the wallet is open.
-        QCOMPARE(b->approveAutomate("a20", "w", "zxmr_module", "duties", "stagenet", ""), QStringLiteral("no wallet is open"));
+        QCOMPARE(b->approveAutomate("a20", "w", "zxmr_module", "duties", "stagenet", "", "", "none", ""), QStringLiteral("no wallet is open"));
         QCOMPARE(wallet().count("grant_automation"), 0);
         // An open in flight: the prompt closing is not a no.
         wallet().answer("open_wallet", "{\"ok\":true,\"jobId\":\"j1\"}");
@@ -1728,7 +1748,7 @@ private slots:
         b->dismissAutomateOpen("a20");
         QVERIFY(!b->automateJson().isEmpty());
         QVERIFY(intents().responds.isEmpty());
-        QCOMPARE(b->approveAutomate("a20", "w", "zxmr_module", "duties", "stagenet", ""), QString());
+        QCOMPARE(b->approveAutomate("a20", "w", "zxmr_module", "duties", "stagenet", "", "", "none", ""), QString());
         QTRY_COMPARE_WITH_TIMEOUT(intents().responds.size(), 1, 5000);
         QVERIFY(intents().responds.at(0).ok);
     }
@@ -1772,14 +1792,14 @@ private slots:
         wallet().answer("wallet_status", kSavings);
         b->deliver("a22", kAutomate, automateParams("w"), "zxmr_backend");
         QTRY_COMPARE_WITH_TIMEOUT(b->automateJson().isEmpty(), false, 5000);
-        QCOMPARE(b->approveAutomate("a22", "w", "zxmr_module", "duties", "testnet", ""), QStringLiteral("another wallet is open"));
-        QCOMPARE(b->approveAutomate("a22", "savings", "zxmr_module", "duties", "testnet", ""), QStringLiteral("this is not what was asked"));
+        QCOMPARE(b->approveAutomate("a22", "w", "zxmr_module", "duties", "testnet", "", "", "none", ""), QStringLiteral("another wallet is open"));
+        QCOMPARE(b->approveAutomate("a22", "savings", "zxmr_module", "duties", "testnet", "", "", "none", ""), QStringLiteral("this is not what was asked"));
         QCOMPARE(wallet().count("grant_automation"), 0);
         QVERIFY(!b->automateJson().isEmpty());
         wallet().answer("wallet_status", kOpen);
         wallet().answer("automation_status", "{\"ok\":true,\"grants\":[]}");
         wallet().answer("grant_automation", granted("duties"));
-        QCOMPARE(b->approveAutomate("a22", "w", "zxmr_module", "duties", "stagenet", ""), QString());
+        QCOMPARE(b->approveAutomate("a22", "w", "zxmr_module", "duties", "stagenet", "", "", "none", ""), QString());
         QCOMPARE(wallet().count("grant_automation"), 1);
     }
 
@@ -1790,21 +1810,21 @@ private slots:
         wallet().answer("automation_status", "{\"ok\":true,\"grants\":[]}");
         b->deliver("a23", kAutomate, automateParams("w", "zxmr_module", "duties"), "zxmr_backend");
         QTRY_COMPARE_WITH_TIMEOUT(b->automateJson().isEmpty(), false, 5000);
-        QCOMPARE(b->approveAutomate("a23", "w", "other_module", "duties", "stagenet", ""), QStringLiteral("this is not what was asked"));
-        QCOMPARE(b->approveAutomate("a23", "w", "zxmr_module", "duties+payouts", "stagenet", ""), QStringLiteral("this is not what was asked"));
-        QCOMPARE(b->approveAutomate("a23", "x", "zxmr_module", "duties", "stagenet", ""), QStringLiteral("this is not what was asked"));
-        QCOMPARE(b->approveAutomate("a23", "w", "zxmr_module", "duties", "testnet", ""), QStringLiteral("the wallet's network is not the one shown"));
+        QCOMPARE(b->approveAutomate("a23", "w", "other_module", "duties", "stagenet", "", "", "none", ""), QStringLiteral("this is not what was asked"));
+        QCOMPARE(b->approveAutomate("a23", "w", "zxmr_module", "duties+payouts", "stagenet", "", "", "none", ""), QStringLiteral("this is not what was asked"));
+        QCOMPARE(b->approveAutomate("a23", "x", "zxmr_module", "duties", "stagenet", "", "", "none", ""), QStringLiteral("this is not what was asked"));
+        QCOMPARE(b->approveAutomate("a23", "w", "zxmr_module", "duties", "testnet", "", "", "none", ""), QStringLiteral("the wallet's network is not the one shown"));
         // Something is held now that was not when it was shown.
         wallet().answer("automation_status", "{\"ok\":true,\"grants\":[{\"wallet\":\"w\",\"module\":\"zxmr_module\",\"scope\":\"duties+payouts\"}]}");
-        QCOMPARE(b->approveAutomate("a23", "w", "zxmr_module", "duties", "stagenet", ""),
+        QCOMPARE(b->approveAutomate("a23", "w", "zxmr_module", "duties", "stagenet", "", "", "none", ""),
                  QStringLiteral("what this module holds changed while you looked: check it again"));
         // The wallet closed.
         wallet().answer("wallet_status", kClosed);
-        QCOMPARE(b->approveAutomate("a23", "w", "zxmr_module", "duties", "stagenet", "duties+payouts"), QStringLiteral("no wallet is open"));
+        QCOMPARE(b->approveAutomate("a23", "w", "zxmr_module", "duties", "stagenet", "duties+payouts", "none", "none", ""), QStringLiteral("no wallet is open"));
         // An automation_status that does not answer.
         wallet().answer("wallet_status", kOpen);
         wallet().answer("automation_status", "");
-        QCOMPARE(b->approveAutomate("a23", "w", "zxmr_module", "duties", "stagenet", ""), QStringLiteral("the wallet backend did not answer"));
+        QCOMPARE(b->approveAutomate("a23", "w", "zxmr_module", "duties", "stagenet", "", "", "none", ""), QStringLiteral("the wallet backend did not answer"));
         QCOMPARE(wallet().count("grant_automation"), 0);
         QVERIFY(!b->automateJson().isEmpty());
         QVERIFY(intents().responds.isEmpty());
@@ -1818,7 +1838,7 @@ private slots:
         b->deliver("a24", kAutomate, automateParams("fresh"), "zxmr_backend");
         QTRY_COMPARE_WITH_TIMEOUT(b->automateJson().isEmpty(), false, 5000);
         wallet().answer("wallet_status", "{\"ok\":true,\"state\":\"ready\",\"wallet\":\"fresh\",\"network\":\"mainnet\"}");
-        QCOMPARE(b->approveAutomate("a24", "fresh", "zxmr_module", "duties", "mainnet", ""), QStringLiteral("automation is for test networks only"));
+        QCOMPARE(b->approveAutomate("a24", "fresh", "zxmr_module", "duties", "mainnet", "", "", "none", ""), QStringLiteral("automation is for test networks only"));
         QCOMPARE(wallet().count("grant_automation"), 0);
         QCOMPARE(b->automateJson(), QString());
         QTRY_COMPARE_WITH_TIMEOUT(intents().responds.size(), 1, 5000);
@@ -1826,44 +1846,185 @@ private slots:
         QVERIFY(b->lastError().contains("test networks only"));
     }
 
-    // Exactly what the module holds is answered ok without granting again, which would drop an end time.
-    void aGrantAlreadyHeldIsConfirmedNotRegranted() {
+    // Raised again for a module that already holds exactly that, it is a renewal: it waits on the sheet, which
+    // says what is held and until when, never answers by itself, and grants afresh, 90 days from the press.
+    void aRenewalAlwaysWaitsOnTheSheetAndGrantsAfresh() {
         start();
         wallet().answer("list_wallets", kWallets);
-        wallet().answer("automation_status", "{\"ok\":true,\"grants\":[{\"wallet\":\"w\",\"module\":\"zxmr_module\",\"scope\":\"duties\",\"expiresAt\":4102444800},"
-                                             "{\"wallet\":\"w\",\"module\":\"other_module\",\"scope\":\"duties+payouts\"}]}");
+        const qint64 soon = kNow + 5 * kDay;
+        wallet().answer("automation_status", statusOf({heldGrant("zxmr_module", "duties", soon), heldGrant("other_module", "duties+payouts", 0)}));
+        wallet().answer("grant_automation", granted("duties", "zxmr_module", "w", kIn90));
         b->deliver("a25", kAutomate, automateParams("w", "zxmr_module", "duties"), "zxmr_backend");
         QTRY_COMPARE_WITH_TIMEOUT(b->automateJson().isEmpty(), false, 5000);
-        QCOMPARE(parse(b->automationJson()).value("grants").toArray().size(), 2);
-        QCOMPARE(b->approveAutomate("a25", "w", "zxmr_module", "duties", "stagenet", "duties+payouts"),
-                 QStringLiteral("what this module holds changed while you looked: check it again"));
-        QCOMPARE(b->approveAutomate("a25", "w", "zxmr_module", "duties", "stagenet", "duties"), QString());
+        QTest::qWait(300);
+        QVERIFY2(intents().responds.isEmpty(), "a renewal is never answered by itself");
         QCOMPARE(wallet().count("grant_automation"), 0);
+        QCOMPARE(parse(b->automationJson()).value("grants").toArray().size(), 2);
+        // The sheet says what is held and its end now, and the end 90 days would give.
+        const QJsonObject sheet = parse(b->automateJson());
+        QCOMPARE(sheet.value("held").toString(), QStringLiteral("duties"));
+        QCOMPARE(sheet.value("heldEnd").toObject().value("text").toString(), QStringLiteral("ends in 5 days"));
+        QCOMPARE(sheet.value("heldEnd").toObject().value("date").toString(), QStringLiteral("25 Dec 2026"));
+        QCOMPARE(sheet.value("heldEnd").toObject().value("state").toString(), QStringLiteral("soon"));
+        QCOMPARE(sheet.value("heldKey").toString(), QStringLiteral("25 Dec 2026"));
+        QCOMPARE(sheet.value("newEnd").toObject().value("date").toString(), kIn90Date);
+        // What it held, scope or end, changed while the person looked: not granted, asked to look again.
+        const QString changed = QStringLiteral("what this module holds changed while you looked: check it again");
+        QCOMPARE(b->approveAutomate("a25", "w", "zxmr_module", "duties", "stagenet", "duties+payouts", "25 Dec 2026", "days", kIn90Date), changed);
+        QCOMPARE(b->approveAutomate("a25", "w", "zxmr_module", "duties", "stagenet", "duties", "26 Dec 2026", "days", kIn90Date), changed);
+        QCOMPARE(b->approveAutomate("a25", "w", "zxmr_module", "duties", "stagenet", "duties", "none", "days", kIn90Date), changed);
+        QCOMPARE(b->approveAutomate("a25", "w", "zxmr_module", "duties", "stagenet", "", "", "days", kIn90Date), changed);
+        QCOMPARE(wallet().count("grant_automation"), 0);
+        // As shown: granted afresh, from now, not the old end and not by itself.
+        QCOMPARE(b->approveAutomate("a25", "w", "zxmr_module", "duties", "stagenet", "duties", "25 Dec 2026", "days", kIn90Date), QString());
+        QCOMPARE(wallet().count("grant_automation"), 1);
+        const FakeWalletBackend::Call *grant = nullptr;
+        for (const FakeWalletBackend::Call &c : wallet().calls) if (c.method == "grant_automation") grant = &c;
+        QCOMPARE(parse(grant->args.at(0).toString()),
+                 (QJsonObject{{"wallet", "w"}, {"module", "zxmr_module"}, {"scope", "duties"}, {"expiresAt", double(kIn90)}}));
         QTRY_COMPARE_WITH_TIMEOUT(intents().responds.size(), 1, 5000);
         QVERIFY(intents().responds.at(0).ok);
         QCOMPARE(parse(intents().responds.at(0).dataJson),
-                 (QJsonObject{{"wallet", "w"}, {"module", "zxmr_module"}, {"scope", "duties"}, {"network", "stagenet"}}));
+                 (QJsonObject{{"wallet", "w"}, {"module", "zxmr_module"}, {"scope", "duties"}, {"network", "stagenet"}, {"expiresAt", double(kIn90)}}));
     }
 
-    // A different scope than held is a change: granted as shown, and the end time it has stays.
-    void aDifferentScopeChangesTheGrantAndKeepsItsEnd() {
+    // Renewing a grant that has no end date starts at 90 days from now too, and a person may choose no end date
+    // again: the answer says null.
+    void aRenewalOfAGrantWithNoEndStartsAtNinetyDaysAndNoEndIsAChoice() {
         start();
         wallet().answer("list_wallets", kWallets);
-        wallet().answer("automation_status", "{\"ok\":true,\"grants\":[{\"wallet\":\"w\",\"module\":\"zxmr_module\",\"scope\":\"duties\",\"expiresAt\":4102444800}]}");
-        wallet().answer("grant_automation", granted("duties+payouts"));
+        wallet().answer("automation_status", statusOf({heldGrant("zxmr_module", "duties", 0)}));
+        b->deliver("a25b", kAutomate, automateParams("w", "zxmr_module", "duties"), "zxmr_backend");
+        QTRY_COMPARE_WITH_TIMEOUT(b->automateJson().isEmpty(), false, 5000);
+        const QJsonObject sheet = parse(b->automateJson());
+        QCOMPARE(sheet.value("heldEnd").toObject().value("text").toString(), QStringLiteral("no end date"));
+        QCOMPARE(sheet.value("heldKey").toString(), QStringLiteral("none"));
+        QCOMPARE(sheet.value("newEnd").toObject().value("date").toString(), kIn90Date);
+        wallet().answer("grant_automation", granted("duties", "zxmr_module", "w", kIn90));
+        QCOMPARE(b->approveAutomate("a25b", "w", "zxmr_module", "duties", "stagenet", "duties", "none", "days", kIn90Date), QString());
+        QTRY_COMPARE_WITH_TIMEOUT(intents().responds.size(), 1, 5000);
+        QCOMPARE(parse(intents().responds.at(0).dataJson).value("expiresAt").toDouble(), double(kIn90));
+        // No end date, as a choice: no expiresAt is sent, and the answer is null.
+        b->deliver("a25c", kAutomate, automateParams("w", "zxmr_module", "duties"), "zxmr_backend");
+        QTRY_COMPARE_WITH_TIMEOUT(b->automateJson().isEmpty(), false, 5000);
+        wallet().calls.clear();
+        wallet().answer("grant_automation", granted("duties"));
+        // "none" with a date is not what was shown.
+        QCOMPARE(b->approveAutomate("a25c", "w", "zxmr_module", "duties", "stagenet", "duties", "none", "none", kIn90Date), QStringLiteral("this is not what was shown"));
+        QCOMPARE(wallet().count("grant_automation"), 0);
+        QCOMPARE(b->approveAutomate("a25c", "w", "zxmr_module", "duties", "stagenet", "duties", "none", "none", ""), QString());
+        const FakeWalletBackend::Call *grant = nullptr;
+        for (const FakeWalletBackend::Call &c : wallet().calls) if (c.method == "grant_automation") grant = &c;
+        QCOMPARE(parse(grant->args.at(0).toString()), (QJsonObject{{"wallet", "w"}, {"module", "zxmr_module"}, {"scope", "duties"}}));
+        QTRY_COMPARE_WITH_TIMEOUT(intents().responds.size(), 2, 5000);
+        const QJsonObject answer = parse(intents().responds.at(1).dataJson);
+        QVERIFY(answer.contains("expiresAt"));
+        QVERIFY(answer.value("expiresAt").isNull());
+    }
+
+    // A renewal with an equal or narrower scope never widens: the grant is for the scope asked and shown.
+    void aRenewalNeverWidensWhatWasAsked() {
+        start();
+        wallet().answer("list_wallets", kWallets);
+        wallet().answer("automation_status", statusOf({heldGrant("zxmr_module", "duties+payouts", kNow + 5 * kDay)}));
+        wallet().answer("grant_automation", granted("duties", "zxmr_module", "w", kIn90));
+        b->deliver("a26n", kAutomate, automateParams("w", "zxmr_module", "duties"), "zxmr_backend");
+        QTRY_COMPARE_WITH_TIMEOUT(b->automateJson().isEmpty(), false, 5000);
+        QCOMPARE(parse(b->automateJson()).value("held").toString(), QStringLiteral("duties+payouts"));
+        QTest::qWait(200);
+        QVERIFY(intents().responds.isEmpty());
+        QCOMPARE(b->approveAutomate("a26n", "w", "zxmr_module", "duties", "stagenet", "duties+payouts", "25 Dec 2026", "days", kIn90Date), QString());
+        const FakeWalletBackend::Call *grant = nullptr;
+        for (const FakeWalletBackend::Call &c : wallet().calls) if (c.method == "grant_automation") grant = &c;
+        QCOMPARE(parse(grant->args.at(0).toString()).value("scope").toString(), QStringLiteral("duties"));
+        // And the answer is for the narrower scope; a backend that recorded more is not confirmed.
+        QTRY_COMPARE_WITH_TIMEOUT(intents().responds.size(), 1, 5000);
+        QCOMPARE(parse(intents().responds.at(0).dataJson).value("scope").toString(), QStringLiteral("duties"));
+        b->deliver("a26m", kAutomate, automateParams("w", "zxmr_module", "duties"), "zxmr_backend");
+        QTRY_COMPARE_WITH_TIMEOUT(b->automateJson().isEmpty(), false, 5000);
+        wallet().answer("grant_automation", granted("duties+payouts", "zxmr_module", "w", kIn90));
+        QVERIFY(!b->approveAutomate("a26m", "w", "zxmr_module", "duties", "stagenet", "duties+payouts", "25 Dec 2026", "days", kIn90Date).isEmpty());
+    }
+
+    // A different, wider scope is granted as shown, with the end the person chose, not the end it had.
+    void aDifferentScopeIsGrantedAsShownWithTheChosenEnd() {
+        start();
+        wallet().answer("list_wallets", kWallets);
+        wallet().answer("automation_status", statusOf({heldGrant("zxmr_module", "duties", 4102444800)}));
+        wallet().answer("grant_automation", granted("duties+payouts", "zxmr_module", "w", kIn90));
         b->deliver("a26", kAutomate, automateParams("w", "zxmr_module", "duties+payouts"), "zxmr_backend");
         QTRY_COMPARE_WITH_TIMEOUT(b->automateJson().isEmpty(), false, 5000);
-        QCOMPARE(b->approveAutomate("a26", "w", "zxmr_module", "duties+payouts", "stagenet", "duties"), QString());
+        QCOMPARE(b->approveAutomate("a26", "w", "zxmr_module", "duties+payouts", "stagenet", "duties", "1 Jan 2100", "days", kIn90Date), QString());
         const FakeWalletBackend::Call *grant = nullptr;
         for (const FakeWalletBackend::Call &c : wallet().calls) if (c.method == "grant_automation") grant = &c;
         QVERIFY(grant);
         QCOMPARE(parse(grant->args.at(0).toString()),
-                 (QJsonObject{{"wallet", "w"}, {"module", "zxmr_module"}, {"scope", "duties+payouts"}, {"expiresAt", 4102444800.0}}));
+                 (QJsonObject{{"wallet", "w"}, {"module", "zxmr_module"}, {"scope", "duties+payouts"}, {"expiresAt", double(kIn90)}}));
         // The backend reads expiresAt as a whole number: a float in the text would be refused, not rounded.
-        QVERIFY2(grant->args.at(0).toString().contains(QStringLiteral("\"expiresAt\":4102444800")), qPrintable(grant->args.at(0).toString()));
+        QVERIFY2(grant->args.at(0).toString().contains(QStringLiteral("\"expiresAt\":%1").arg(kIn90)), qPrintable(grant->args.at(0).toString()));
         QVERIFY2(!grant->args.at(0).toString().contains(QLatin1Char('.')) && !grant->args.at(0).toString().contains(QStringLiteral("e+")), qPrintable(grant->args.at(0).toString()));
         QTRY_COMPARE_WITH_TIMEOUT(intents().responds.size(), 1, 5000);
         QCOMPARE(parse(intents().responds.at(0).dataJson).value("scope").toString(), QStringLiteral("duties+payouts"));
+    }
+
+    // 90 days from the press can fall on the next day than the sheet showed (it can stay up for ten minutes):
+    // then nothing is granted, the sheet shows the new date, and the person looks again.
+    void aDateThatMovedWhileTheSheetWasUpIsNotGranted() {
+        start();
+        wallet().answer("list_wallets", kWallets);
+        wallet().answer("automation_status", statusOf({}));
+        qint64 now = QDateTime(QDate(2026, 12, 20), QTime(23, 58), QTimeZone::UTC).toSecsSinceEpoch();
+        b->setClock([&now] { return now; }, QTimeZone::UTC);
+        b->deliver("a26d", kAutomate, automateParams("w", "zxmr_module", "duties"), "zxmr_backend");
+        QTRY_COMPARE_WITH_TIMEOUT(b->automateJson().isEmpty(), false, 5000);
+        QCOMPARE(parse(b->automateJson()).value("newEnd").toObject().value("date").toString(), QStringLiteral("20 Mar 2027"));
+        now += 180;  // past midnight
+        QCOMPARE(b->approveAutomate("a26d", "w", "zxmr_module", "duties", "stagenet", "", "", "days", "20 Mar 2027"),
+                 QStringLiteral("90 days from now ends on 21 Mar 2027, not on 20 Mar 2027: check it again"));
+        QCOMPARE(wallet().count("grant_automation"), 0);
+        QVERIFY(intents().responds.isEmpty());
+        // The sheet now shows the date that would be granted; approving that is granted as shown.
+        QCOMPARE(parse(b->automateJson()).value("newEnd").toObject().value("date").toString(), QStringLiteral("21 Mar 2027"));
+        wallet().answer("grant_automation", granted("duties", "zxmr_module", "w", now + 90 * kDay));
+        QCOMPARE(b->approveAutomate("a26d", "w", "zxmr_module", "duties", "stagenet", "", "", "days", "21 Mar 2027"), QString());
+        const FakeWalletBackend::Call *grant = nullptr;
+        for (const FakeWalletBackend::Call &c : wallet().calls) if (c.method == "grant_automation") grant = &c;
+        QCOMPARE(qint64(parse(grant->args.at(0).toString()).value("expiresAt").toDouble()), now + 90 * kDay);
+        // The date is read in the zone it is shown in: at 00:01 UTC on the 21st it is still the 20th in Samoa West.
+        b->setClock([&now] { return now; }, QTimeZone::fromSecondsAheadOfUtc(-11 * 3600));
+        QCOMPARE(parse(b->automationJson()).value("newEnd").toObject().value("date").toString(), QStringLiteral("20 Mar 2027"));
+    }
+
+    // The backend must record the end that was sent: an answer without it, or with another, is not confirmed.
+    void aGrantTheBackendDidNotRecordAsShownIsFailed() {
+        start();
+        wallet().answer("list_wallets", kWallets);
+        wallet().answer("automation_status", statusOf({}));
+        wallet().answer("grant_automation", granted("duties"));  // recorded no end date, 90 days were shown
+        b->deliver("a26e", kAutomate, automateParams("w", "zxmr_module", "duties"), "zxmr_backend");
+        QTRY_COMPARE_WITH_TIMEOUT(b->automateJson().isEmpty(), false, 5000);
+        QVERIFY(!b->approveAutomate("a26e", "w", "zxmr_module", "duties", "stagenet", "", "", "days", kIn90Date).isEmpty());
+        QTRY_COMPARE_WITH_TIMEOUT(intents().responds.size(), 1, 5000);
+        QVERIFY(!intents().responds.at(0).ok);
+        QCOMPARE(intents().responds.at(0).error, QStringLiteral("failed"));
+    }
+
+    // A module whose access ended is not a renewal of something held: the sheet says it ended, and grants afresh.
+    void aGrantThatEndedIsShownAsEndedAndGrantedAfresh() {
+        start();
+        wallet().answer("list_wallets", kWallets);
+        wallet().answer("automation_status", statusOf({}, {heldGrant("zxmr_module", "duties", kNow - 3 * kDay)}));
+        wallet().answer("grant_automation", granted("duties", "zxmr_module", "w", kIn90));
+        b->deliver("a26f", kAutomate, automateParams("w", "zxmr_module", "duties"), "zxmr_backend");
+        QTRY_COMPARE_WITH_TIMEOUT(b->automateJson().isEmpty(), false, 5000);
+        const QJsonObject sheet = parse(b->automateJson());
+        QCOMPARE(sheet.value("held").toString(), QString());
+        QVERIFY(!sheet.contains("heldEnd"));
+        QCOMPARE(sheet.value("ended").toObject().value("date").toString(), QStringLiteral("17 Dec 2026"));
+        QTest::qWait(200);
+        QVERIFY(intents().responds.isEmpty());
+        QCOMPARE(b->approveAutomate("a26f", "w", "zxmr_module", "duties", "stagenet", "", "", "days", kIn90Date), QString());
+        QCOMPARE(wallet().count("grant_automation"), 1);
     }
 
     // The backend refusing the grant is failed, answered once, and said on the page: not retried.
@@ -1874,7 +2035,7 @@ private slots:
         wallet().answer("grant_automation", "{\"ok\":false,\"error\":\"not authorized\"}");
         b->deliver("a27", kAutomate, automateParams(), "zxmr_backend");
         QTRY_COMPARE_WITH_TIMEOUT(b->automateJson().isEmpty(), false, 5000);
-        QCOMPARE(b->approveAutomate("a27", "w", "zxmr_module", "duties", "stagenet", ""), QStringLiteral("not authorized"));
+        QCOMPARE(b->approveAutomate("a27", "w", "zxmr_module", "duties", "stagenet", "", "", "none", ""), QStringLiteral("not authorized"));
         QCOMPARE(b->automateJson(), QString());
         QCOMPARE(wallet().count("grant_automation"), 1);
         QTRY_COMPARE_WITH_TIMEOUT(intents().responds.size(), 1, 5000);
@@ -1891,7 +2052,7 @@ private slots:
         wallet().answer("grant_automation", granted("duties+payouts"));
         b->deliver("a28", kAutomate, automateParams("w", "zxmr_module", "duties"), "zxmr_backend");
         QTRY_COMPARE_WITH_TIMEOUT(b->automateJson().isEmpty(), false, 5000);
-        QVERIFY(!b->approveAutomate("a28", "w", "zxmr_module", "duties", "stagenet", "").isEmpty());
+        QVERIFY(!b->approveAutomate("a28", "w", "zxmr_module", "duties", "stagenet", "", "", "none", "").isEmpty());
         QTRY_COMPARE_WITH_TIMEOUT(intents().responds.size(), 1, 5000);
         QVERIFY(!intents().responds.at(0).ok);
         QCOMPARE(intents().responds.at(0).error, QStringLiteral("failed"));
@@ -1905,7 +2066,7 @@ private slots:
         wallet().answer("grant_automation", "{\"ok\":true}");
         b->deliver("a28b", kAutomate, automateParams(), "zxmr_backend");
         QTRY_COMPARE_WITH_TIMEOUT(b->automateJson().isEmpty(), false, 5000);
-        QVERIFY(!b->approveAutomate("a28b", "w", "zxmr_module", "duties", "stagenet", "").isEmpty());
+        QVERIFY(!b->approveAutomate("a28b", "w", "zxmr_module", "duties", "stagenet", "", "", "none", "").isEmpty());
         QTRY_COMPARE_WITH_TIMEOUT(intents().responds.size(), 1, 5000);
         QCOMPARE(intents().responds.at(0).error, QStringLiteral("failed"));
     }
@@ -1920,12 +2081,12 @@ private slots:
         QString second;
         bool declined = false;
         wallet().answers["grant_automation"] = [this, &second, &declined](const QVariantList &) {
-            second = b->approveAutomate("a29", "w", "zxmr_module", "duties", "stagenet", "");
+            second = b->approveAutomate("a29", "w", "zxmr_module", "duties", "stagenet", "", "", "none", "");
             b->declineAutomate("a29");
             declined = true;
             return granted("duties");
         };
-        QCOMPARE(b->approveAutomate("a29", "w", "zxmr_module", "duties", "stagenet", ""), QString());
+        QCOMPARE(b->approveAutomate("a29", "w", "zxmr_module", "duties", "stagenet", "", "", "none", ""), QString());
         QVERIFY(declined);
         QCOMPARE(second, QStringLiteral("this is being granted"));
         QCOMPARE(wallet().count("grant_automation"), 1);
@@ -1949,7 +2110,7 @@ private slots:
         QCOMPARE(intents().responds.at(0).dispatch, QStringLiteral("a30"));
         QCOMPARE(intents().responds.at(0).error, QStringLiteral("cancelled"));
         QCOMPARE(b->automateJson(), QString());
-        QCOMPARE(b->approveAutomate("a30", "w", "zxmr_module", "duties", "stagenet", ""), QStringLiteral("the app is closing"));
+        QCOMPARE(b->approveAutomate("a30", "w", "zxmr_module", "duties", "stagenet", "", "", "none", ""), QStringLiteral("the app is closing"));
         QCOMPARE(wallet().count("grant_automation"), 0);
     }
 
@@ -1966,7 +2127,7 @@ private slots:
             b->_logosCoreAboutToUnload_();
             return granted("duties");
         };
-        QCOMPARE(b->approveAutomate("a31", "w", "zxmr_module", "duties", "stagenet", ""), QString());
+        QCOMPARE(b->approveAutomate("a31", "w", "zxmr_module", "duties", "stagenet", "", "", "none", ""), QString());
         QTRY_VERIFY_WITH_TIMEOUT(finished, 5000);
         QCOMPARE(intents().responds.size(), 1);
         QVERIFY(intents().responds.at(0).ok);
@@ -2003,6 +2164,84 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(parse(b->automationJson()).value("grants").toArray().size(), 0, 5000);
     }
 
+    // What the page says of each grant's end is decided here, from the clock: the label, its state, the date.
+    void everyGrantCarriesItsEndLabelAndTheWalletOneLine() {
+        start();
+        wallet().answer("automation_status", statusOf({heldGrant("zxmr_module", "duties", kNow + 40 * kDay),
+                                                       heldGrant("relay_module", "duties", kNow + 2 * kDay),
+                                                       heldGrant("forever_module", "duties", 0)}));
+        b->refresh();
+        const QJsonObject a = parse(b->automationJson());
+        QMap<QString, QJsonObject> by;
+        for (const QJsonValue &v : a.value("grants").toArray()) by.insert(v.toObject().value("module").toString(), v.toObject().value("end").toObject());
+        QCOMPARE(by.value("zxmr_module").value("state").toString(), QStringLiteral("later"));
+        QCOMPARE(by.value("zxmr_module").value("text").toString(), QStringLiteral("until 29 Jan 2027"));
+        QCOMPARE(by.value("zxmr_module").value("date").toString(), QStringLiteral("29 Jan 2027"));
+        QCOMPARE(by.value("relay_module").value("state").toString(), QStringLiteral("urgent"));
+        QCOMPARE(by.value("relay_module").value("text").toString(), QStringLiteral("ends in 2 days"));
+        QCOMPARE(by.value("forever_module").value("state").toString(), QStringLiteral("none"));
+        QCOMPARE(by.value("forever_module").value("text").toString(), QStringLiteral("no end date"));
+        // One line for the wallet's title: the most urgent grant, and how many more.
+        QCOMPARE(a.value("summaries").toObject().value("w").toObject().value("line").toString(),
+                 QStringLiteral("relay_module and 2 more may use it · ends in 2 days"));
+        QCOMPARE(a.value("summaries").toObject().value("w").toObject().value("state").toString(), QStringLiteral("urgent"));
+        QCOMPARE(a.value("summaries").toObject().value("w").toObject().value("module").toString(), QStringLiteral("relay_module"));
+        QCOMPARE(a.value("newEnd").toObject().value("text").toString(), QStringLiteral("until 20 Mar 2027"));
+        // The clock moves on, with no new call: the same answer reads differently.
+        const int calls = wallet().count("automation_status");
+        b->setClock([] { return kNow + 30 * kDay; }, QTimeZone::UTC);
+        QCOMPARE(wallet().count("automation_status"), calls);
+        const QJsonObject later = parse(b->automationJson());
+        QCOMPARE(later.value("grants").toArray().size(), 2);
+        QCOMPARE(later.value("expired").toArray().size(), 1);
+        QCOMPARE(later.value("expired").toArray().at(0).toObject().value("module").toString(), QStringLiteral("relay_module"));
+    }
+
+    // A grant that ended is not hot: it is listed apart as ended, whether the backend has moved it yet or not,
+    // and the wallet's line says so.
+    void anEndedGrantIsListedAsEndedAndIsNotHot() {
+        start();
+        // Past its end, still among the grants (the backend has not moved it yet).
+        wallet().answer("automation_status", statusOf({heldGrant("zxmr_module", "duties", kNow - 60)}));
+        b->refresh();
+        QJsonObject a = parse(b->automationJson());
+        QCOMPARE(a.value("grants").toArray().size(), 0);
+        QCOMPARE(a.value("expired").toArray().size(), 1);
+        QJsonObject e = a.value("expired").toArray().at(0).toObject();
+        QCOMPARE(e.value("module").toString(), QStringLiteral("zxmr_module"));
+        QCOMPARE(e.value("end").toObject().value("state").toString(), QStringLiteral("ended"));
+        QCOMPARE(e.value("end").toObject().value("text").toString(), QStringLiteral("ended on 20 Dec 2026"));
+        QCOMPARE(a.value("summaries").toObject().value("w").toObject().value("line").toString(), QStringLiteral("zxmr_module's access ended on 20 Dec 2026"));
+        QCOMPARE(a.value("summaries").toObject().value("w").toObject().value("state").toString(), QStringLiteral("ended"));
+        // As the backend lists it once it has moved it; never twice, never beside a grant renewed since.
+        wallet().answer("automation_status", statusOf({}, {heldGrant("zxmr_module", "duties", kNow - 5 * kDay)}));
+        b->refresh();
+        a = parse(b->automationJson());
+        QCOMPARE(a.value("grants").toArray().size(), 0);
+        QCOMPARE(a.value("expired").toArray().size(), 1);
+        QCOMPARE(a.value("expired").toArray().at(0).toObject().value("end").toObject().value("text").toString(), QStringLiteral("ended on 15 Dec 2026"));
+        wallet().answer("automation_status", statusOf({heldGrant("zxmr_module", "duties", kIn90)}, {heldGrant("zxmr_module", "duties", kNow - 5 * kDay)}));
+        b->refresh();
+        a = parse(b->automationJson());
+        QCOMPARE(a.value("grants").toArray().size(), 1);
+        QCOMPARE(a.value("expired").toArray().size(), 0);
+        // Dismissed at the backend: gone here.
+        wallet().answer("automation_status", statusOf({}));
+        b->refresh();
+        QCOMPARE(parse(b->automationJson()).value("expired").toArray().size(), 0);
+        QVERIFY(parse(b->automationJson()).value("summaries").toObject().isEmpty());
+    }
+
+    // A backend that knows nothing of ended grants lists none.
+    void aBackendWithoutEndedGrantsListsNone() {
+        start();
+        wallet().answer("automation_status", "{\"ok\":true,\"grants\":[{\"wallet\":\"w\",\"module\":\"zxmr_module\",\"scope\":\"duties\"}]}");
+        b->refresh();
+        const QJsonObject a = parse(b->automationJson());
+        QCOMPARE(a.value("expired").toArray().size(), 0);
+        QCOMPARE(a.value("grants").toArray().at(0).toObject().value("end").toObject().value("text").toString(), QStringLiteral("no end date"));
+    }
+
     // A read that fails is not "no grants": the hot badge stays.
     void anUnreadAutomationKeepsTheBadge() {
         start();
@@ -2017,40 +2256,61 @@ private slots:
         QCOMPARE(b->automationJson(), shown);
     }
 
-    // Granted on the open wallet only, named by the backend's status, with the scope chosen.
-    void automationIsGrantedOnTheOpenWallet() {
+    // Granted on the open wallet only, named by the backend's status, with the scope chosen. 90 days is sent
+    // as a whole number of seconds from the clock, and only when the date shown is the date granted.
+    void automationIsGrantedOnTheOpenWalletForNinetyDays() {
         start();
         wallet().answer("automation_status", "{\"ok\":true,\"grants\":[]}");
-        QCOMPARE(b->grantAutomation("zxmr_module", "duties+payouts", true), QString());
+        QCOMPARE(b->grantAutomation("zxmr_module", "duties+payouts", "days", kIn90Date), QString());
         const FakeWalletBackend::Call *grant = nullptr;
         for (const FakeWalletBackend::Call &c : wallet().calls) if (c.method == "grant_automation") grant = &c;
         QVERIFY(grant);
-        QCOMPARE(parse(grant->args.at(0).toString()),
-                 (QJsonObject{{"wallet", "w"}, {"module", "zxmr_module"}, {"scope", "duties+payouts"}}));
+        QCOMPARE(grant->args.at(0).toString(),
+                 QStringLiteral("{\"expiresAt\":%1,\"module\":\"zxmr_module\",\"scope\":\"duties+payouts\",\"wallet\":\"w\"}").arg(kIn90));
         QVERIFY(wallet().count("automation_status") > 0);
+        // A date other than the one it would grant is not granted.
+        wallet().calls.clear();
+        QCOMPARE(b->grantAutomation("zxmr_module", "duties", "days", "19 Mar 2027"),
+                 QStringLiteral("90 days from now ends on 20 Mar 2027, not on 19 Mar 2027: check it again"));
+        QCOMPARE(b->grantAutomation("zxmr_module", "duties", "days", ""), QStringLiteral("90 days from now ends on 20 Mar 2027, not on : check it again"));
+        QCOMPARE(wallet().count("grant_automation"), 0);
     }
 
-    // Granting again replaces the grant and, at the backend, its end time: the end it has stays unless
-    // the person said to drop it, and goes as a whole number of seconds.
-    void grantingAgainKeepsTheEndAndSendsItAsAnInteger() {
+    // No end date is a choice: nothing is sent for it, and no date goes with it.
+    void automationCanBeGrantedWithNoEndDate() {
+        start();
+        wallet().answer("automation_status", "{\"ok\":true,\"grants\":[]}");
+        QCOMPARE(b->grantAutomation("zxmr_module", "duties", "none", ""), QString());
+        const FakeWalletBackend::Call *grant = nullptr;
+        for (const FakeWalletBackend::Call &c : wallet().calls) if (c.method == "grant_automation") grant = &c;
+        QCOMPARE(parse(grant->args.at(0).toString()), (QJsonObject{{"wallet", "w"}, {"module", "zxmr_module"}, {"scope", "duties"}}));
+        wallet().calls.clear();
+        QCOMPARE(b->grantAutomation("zxmr_module", "duties", "none", "20 Mar 2027"), QStringLiteral("this is not what was shown"));
+        QCOMPARE(b->grantAutomation("zxmr_module", "duties", "forever", ""), QStringLiteral("the end is 90 days, no end date, or the end it has"));
+        QCOMPARE(wallet().count("grant_automation"), 0);
+    }
+
+    // Keeping the end it has: granting again replaces the grant and, at the backend, its end time, so the end
+    // it has now goes again, as a whole number of seconds, when the date shown is the date it has.
+    void grantingAgainCanKeepTheEndAndSendsItAsAnInteger() {
         start();
         wallet().answer("automation_status", "{\"ok\":true,\"grants\":[{\"wallet\":\"w\",\"module\":\"zxmr_module\",\"scope\":\"duties\",\"expiresAt\":4102444800},"
                                              "{\"wallet\":\"w\",\"module\":\"other_module\",\"scope\":\"duties\",\"expiresAt\":1900000000}]}");
-        QCOMPARE(b->grantAutomation("zxmr_module", "duties+payouts", true), QString());
+        QCOMPARE(b->grantAutomation("zxmr_module", "duties+payouts", "keep", "1 Jan 2100"), QString());
         const FakeWalletBackend::Call *grant = nullptr;
         for (const FakeWalletBackend::Call &c : wallet().calls) if (c.method == "grant_automation") grant = &c;
         QVERIFY(grant);
         const QString raw = grant->args.at(0).toString();
         QCOMPARE(raw, QStringLiteral("{\"expiresAt\":4102444800,\"module\":\"zxmr_module\",\"scope\":\"duties+payouts\",\"wallet\":\"w\"}"));
-        // Not another module's end, and not when the person dropped it.
+        // Not another module's end; and a date other than the one it has is not kept.
         wallet().calls.clear();
-        QCOMPARE(b->grantAutomation("zxmr_module", "duties", false), QString());
-        for (const FakeWalletBackend::Call &c : wallet().calls) if (c.method == "grant_automation") grant = &c;
-        QCOMPARE(parse(grant->args.at(0).toString()), (QJsonObject{{"wallet", "w"}, {"module", "zxmr_module"}, {"scope", "duties"}}));
-        wallet().calls.clear();
-        QCOMPARE(b->grantAutomation("third_module", "duties", true), QString());
-        for (const FakeWalletBackend::Call &c : wallet().calls) if (c.method == "grant_automation") grant = &c;
-        QCOMPARE(parse(grant->args.at(0).toString()), (QJsonObject{{"wallet", "w"}, {"module", "third_module"}, {"scope", "duties"}}));
+        QCOMPARE(b->grantAutomation("zxmr_module", "duties", "keep", "2 Jan 2100"), QStringLiteral("its end date is now 1 Jan 2100, not 2 Jan 2100: check it again"));
+        QCOMPARE(b->grantAutomation("third_module", "duties", "keep", "1 Jan 2100"), QStringLiteral("this module has no end date to keep"));
+        QCOMPARE(wallet().count("grant_automation"), 0);
+        // One with no end date has none to keep.
+        wallet().answer("automation_status", statusOf({heldGrant("zxmr_module", "duties", 0)}));
+        QCOMPARE(b->grantAutomation("zxmr_module", "duties", "keep", ""), QStringLiteral("this module has no end date to keep"));
+        QCOMPARE(wallet().count("grant_automation"), 0);
     }
 
     // An end it cannot read is not a reason to lift it: nothing is granted.
@@ -2058,23 +2318,23 @@ private slots:
         start();
         wallet().answer("automation_status", "{\"ok\":false,\"error\":\"busy\"}");
         wallet().calls.clear();
-        QVERIFY(!b->grantAutomation("zxmr_module", "duties", true).isEmpty());
+        QVERIFY(!b->grantAutomation("zxmr_module", "duties", "keep", "1 Jan 2100").isEmpty());
         QCOMPARE(wallet().count("grant_automation"), 0);
     }
 
     void automationIsRefusedWithoutAnUnlockedTestWallet() {
         start();
-        QCOMPARE(b->grantAutomation("ZXMR module", "duties", true), QStringLiteral("a module's name, such as zxmr_module"));
-        QCOMPARE(b->grantAutomation("zxmr_module", "everything", true), QStringLiteral("the scope is duties or duties+payouts"));
+        QCOMPARE(b->grantAutomation("ZXMR module", "duties", "none", ""), QStringLiteral("a module's name, such as zxmr_module"));
+        QCOMPARE(b->grantAutomation("zxmr_module", "everything", "none", ""), QStringLiteral("the scope is duties or duties+payouts"));
         wallet().answer("wallet_status", kClosed);
-        QCOMPARE(b->grantAutomation("zxmr_module", "duties", true), QStringLiteral("open the wallet first: only an unlocked wallet can be automated"));
+        QCOMPARE(b->grantAutomation("zxmr_module", "duties", "none", ""), QStringLiteral("open the wallet first: only an unlocked wallet can be automated"));
         wallet().answer("wallet_status", "{\"ok\":true,\"state\":\"ready\",\"wallet\":\"w\",\"network\":\"mainnet\"}");
-        QCOMPARE(b->grantAutomation("zxmr_module", "duties", true), QStringLiteral("automation is for test networks only"));
+        QCOMPARE(b->grantAutomation("zxmr_module", "duties", "none", ""), QStringLiteral("automation is for test networks only"));
         QCOMPARE(wallet().count("grant_automation"), 0);
         wallet().answer("wallet_status", kOpen);
         wallet().answer("automation_status", "{\"ok\":true,\"grants\":[]}");
         wallet().answer("grant_automation", "{\"ok\":false,\"error\":\"not authorized\"}");
-        QCOMPARE(b->grantAutomation("zxmr_module", "duties", true), QStringLiteral("not authorized"));
+        QCOMPARE(b->grantAutomation("zxmr_module", "duties", "none", ""), QStringLiteral("not authorized"));
     }
 
     // Revoke names the wallet, and the module or "" for every module on it.

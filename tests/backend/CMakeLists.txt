@@ -14,8 +14,14 @@ add_executable(backend_test
     ${SRC}/monero_wallet_ui_backend.cpp
     ${SRC}/qrcodegen.cpp
     ${SRC}/unlock_book.cpp
-    ${SRC}/ask_book.cpp)
+    ${SRC}/ask_book.cpp
+    ${SRC}/access_end.cpp)
 qt6_add_repc_sources(backend_test ${SRC}/monero_wallet_ui.rep)
 # logos_module_context.h is the SDK's own (LOGOS_SDK_INCLUDE); logos_sdk.h is the fake.
 target_include_directories(backend_test BEFORE PRIVATE fakes ${SRC} ${LOGOS_SDK_INCLUDE} ${CMAKE_CURRENT_BINARY_DIR})
 target_link_libraries(backend_test PRIVATE Qt6::Core Qt6::RemoteObjects Qt6::Test)
+
+# What the app says of a grant's end (src/access_end.*), Qt Core only: the clock and the zone are arguments.
+add_executable(access_end_test ../access_end_test.cpp ${SRC}/access_end.cpp)
+target_include_directories(access_end_test PRIVATE ${SRC})
+target_link_libraries(access_end_test PRIVATE Qt6::Core Qt6::Test)

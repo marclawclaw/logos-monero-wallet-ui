@@ -146,11 +146,15 @@ class MoneroWalletUi
     // wallet, label, fresh, txid }, "" when none waits. Names what is asked for, never a secret: the
     // key goes only into the answer. Answered by shareAddress, shareTxKey or dismissShare.
     PROP(QString shareJson="" READONLY)
-    // monero.wallet.automate waiting for the person: { request, requester, wallet, module, scope, purpose },
-    // "" when none waits. `requester` is the module Logos reports as asking (never from the params);
-    // wallet, module, scope and purpose are what it asked, checked: module is a module name, scope
-    // duties or duties+payouts, purpose one line of at most 256 characters or "". Nothing is granted
-    // until approveAutomate. Answered by approveAutomate, declineAutomate or dismissAutomateOpen.
+    // monero.wallet.automate waiting for the person: { request, requester, wallet, module, scope, purpose,
+    // held, heldEnd?, ended?, newEnd }, "" when none waits. `requester` is the module Logos reports as asking
+    // (never from the params); wallet, module, scope and purpose are what it asked, checked: module is a
+    // module name, scope duties or duties+payouts, purpose one line of at most 256 characters or "". The rest
+    // is what the sheet says about time, decided here: `held` the scope the module holds on that wallet now
+    // ("" none: then this is not a renewal), `heldEnd` { state, text, date } its current end, `ended` { date }
+    // when it held the wallet once and its access ended, `newEnd` { date, text } the end 90 days from now
+    // would give (kept current while the sheet is up). Nothing is granted until approveAutomate. Answered by
+    // approveAutomate, declineAutomate or dismissAutomateOpen.
     PROP(QString automateJson="" READONLY)
     SIGNAL(unlockRequested(QString wallet, QString request))
     // intents_module gave up on the unlock on screen (10 minutes): nobody waits for it any more.
@@ -179,12 +183,18 @@ class MoneroWalletUi
     SLOT(void dismissShare(QString request))
 
     // monero.wallet.automate: the person pressed the approve button on the review sheet, which showed
-    // exactly `wallet`, `module`, `scope` and `network` (the open wallet's), and `held`, the scope the
-    // module already holds on that wallet ("" for none). The backend grants only that, and only if the open
-    // wallet, its network and what the module holds are still what was shown; else it refuses and the
-    // request stays waiting. "" once answered (granted, or already held), else why not. A wallet on mainnet
-    // answers bad_request; a grant the backend refuses answers failed, and says why.
-    SLOT(QString approveAutomate(QString request, QString wallet, QString module, QString scope, QString network, QString held))
+    // exactly `wallet`, `module`, `scope` and `network` (the open wallet's), `held` the scope the module
+    // already holds on that wallet ("" for none) and `heldEnd` the date its access ends ("" when it holds
+    // none, "none" when it has no end date), and the choice made: `end` "days" (90 days from now; `newEnd` the
+    // date the sheet showed beside it) or "none" (no end date; `newEnd` ""). The backend grants only that, and
+    // only if the open wallet, its network, what the module holds and the date of the end are still what was
+    // shown (90 days from the press can fall on the next day: then it refuses, and the sheet shows the new
+    // date); else it refuses and the request stays waiting. A grant is always made, also when the module holds
+    // exactly this scope: that is a renewal. "" once answered, else why not. A wallet on mainnet answers
+    // bad_request; a grant the backend refuses answers failed, and says why. The answer carries `expiresAt`
+    // (Unix seconds, or null for no end date), what the backend recorded.
+    SLOT(QString approveAutomate(QString request, QString wallet, QString module, QString scope, QString network, QString held,
+                                 QString heldEnd, QString end, QString newEnd))
     // The person declined, or the review sheet went away: answered cancelled. Another request is left waiting.
     SLOT(void declineAutomate(QString request))
     // The password prompt shown for that request closed. Answered cancelled, unless the wallet it asked
@@ -192,20 +202,29 @@ class MoneroWalletUi
     SLOT(void dismissAutomateOpen(QString request))
 
     // ---- automation: a module using ONE wallet without a person (testnet only) ----
-    // monero_wallet_backend's grants, as automation_status() lists them:
+    // monero_wallet_backend's grants, as automation_status() lists them, with what the app says of each one's
+    // end (access_end.h; decided here, the view only lays it out):
     // { supported, grants: [{ wallet, module, scope: duties|duties+payouts, grantedAt, expiresAt?, hot, open,
-    //   unsaved? }], dropped: [{ wallet, module, scope, why }] }. `unsaved`: revoked, but the backend could not
-    // write that down, so it comes back at its next start: still listed, still hot. `dropped`: grants the
-    // backend took away because the wallet under that name is another one (or they predate wallet addresses).
+    //   unsaved?, end: { state: none|later|soon|urgent, text, date } }],
+    //   expired: [{ wallet, module, scope, grantedAt, expiresAt, end: { state: "ended", text, date } }],
+    //   dropped: [{ wallet, module, scope, why }], newEnd: { date, text },
+    //   summaries: { <wallet>: { line, state } } }.
+    // `grants` are in force and HOT; `expired` ran out (by the app's clock or the backend's list): they admit
+    // nothing and are not hot. `unsaved`: revoked, but the backend could not write that down, so it comes back
+    // at its next start: still listed, still hot. `dropped`: grants the backend took away because the wallet
+    // under that name is another one (or they predate wallet addresses). `newEnd`: the end 90 days from now
+    // would give. `summaries`: one line a wallet for its title, "zxmr_module may use it · ends in 5 days", or
+    // "zxmr_module's access ended on 2 Mar 2027", with the state of the most urgent grant.
     // supported false: the backend this app was built against has no automation. "" until read.
     // A wallet with a grant is HOT: while it is open, its module uses it without anyone confirming.
     PROP(QString automationJson="" READONLY)
     // Let `module` use the OPEN wallet (the person unlocked it) with `scope`. CUSTODIAN at the
     // backend. Refused on mainnet: automation is for test networks. "" once granted, else why not.
-    // Granting a module that already holds the wallet replaces its grant, and the backend drops the
-    // end time with it: keepEnd sends the end it has now again (as whole seconds), so it stays;
-    // false lets it run until revoked.
-    SLOT(QString grantAutomation(QString module, QString scope, bool keepEnd))
+    // Granting a module that already holds the wallet replaces its grant, and the end with it. `end` is the
+    // choice: "days" (90 days from now), "none" (no end date) or "keep" (the end it has now, again, as whole
+    // seconds). `shownEnd` is the date the sheet showed for that choice ("" for none); the backend refuses
+    // when the date it would grant is another, so what is granted is what was shown.
+    SLOT(QString grantAutomation(QString module, QString scope, QString end, QString shownEnd))
     // Take `module`'s grant on `wallet` away, or every grant on it when `module` is empty.
     // "" once revoked and saved, else why not, which includes "revoked for now, but not saved".
     SLOT(QString revokeAutomation(QString wallet, QString module))
