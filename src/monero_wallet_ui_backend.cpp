@@ -5,6 +5,7 @@
 #include <QByteArray>
 #include <QDateTime>
 #include <QDebug>
+#include <QHash>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QRegularExpression>
@@ -13,6 +14,7 @@
 #include "logos_sdk.h"
 #include "qrcodegen.hpp"
 #include "backend_ahead.h"
+#include "access_end.h"
 
 namespace {
 QJsonObject parse(const QString &s) { return QJsonDocument::fromJson(s.toUtf8()).object(); }
@@ -427,10 +429,18 @@ void MoneroWalletUiBackend::readHistory(bool quiet) {
 // A custodian lets a module use ONE wallet, while it is open, without a person confirming. The app
 // shows every such wallet as hot, with Revoke, and grants only on the wallet the person unlocked.
 
+qint64 MoneroWalletUiBackend::nowSecs() const { return m_clock ? m_clock() : QDateTime::currentSecsSinceEpoch(); }
+QTimeZone MoneroWalletUiBackend::zone() const { return m_zone.isValid() ? m_zone : QTimeZone::systemTimeZone(); }
+void MoneroWalletUiBackend::setClock(std::function<qint64()> now, const QTimeZone &zone) {
+    m_clock = std::move(now);
+    m_zone = zone;
+    publishAutomation();
+}
+
 void MoneroWalletUiBackend::loadAutomation() {
     if (m_unloading) return;
     if constexpr (!canAutomate<WalletBackendClient>) {
-        if (automationJson().isEmpty()) setAutomationJson(QStringLiteral("{\"supported\":false,\"grants\":[]}"));
+        if (automationJson().isEmpty()) setAutomationJson(QStringLiteral("{\"supported\":false,\"grants\":[],\"expired\":[]}"));
         return;
     }
     const quint64 n = beginRead(AutomationRead);
@@ -440,21 +450,118 @@ void MoneroWalletUiBackend::loadAutomation() {
     // Unread is not "no grants": what is shown stays until a read answers.
     if (o.contains("ok") && !o.value("ok").toBool()) return;
     if (!o.value("grants").isArray()) return;
-    // A revoke the backend could not write to disk is still in its file: it comes back at the next
-    // start, so it stays listed (and hot) until a write succeeds, marked so the page can say so.
-    QJsonArray grants = o.value("grants").toArray();
-    for (const QJsonValue &v : o.value("unsaved").toArray()) {
-        QJsonObject g = v.toObject();
-        g.insert("unsaved", true);
-        grants.append(g);
-    }
-    // What the backend took away because the wallet under its name is another one: said, not hidden.
-    const QJsonArray dropped = o.value("dropped").toArray();
-    const QString json = compact(QJsonObject{{"supported", true}, {"grants", grants}, {"dropped", dropped}});
-    if (json != automationJson()) setAutomationJson(json);
+    m_automationRaw = o;
+    publishAutomation();
 }
 
-QString MoneroWalletUiBackend::grantAutomation(QString module, QString scope, bool keepEnd) {
+// What the page shows of the grants: the backend's answer, and for each grant what to say of its end,
+// read by the clock now. A grant whose end has passed is no grant here either, even if the backend has not
+// moved it yet (it admits nothing there): it is listed as ended, never as hot.
+void MoneroWalletUiBackend::publishAutomation() {
+    if (m_automationRaw.isEmpty()) return;
+    const qint64 now = nowSecs();
+    const QTimeZone tz = zone();
+    auto endOf = [](const QJsonObject &g) { return qint64(g.value("expiresAt").toDouble(0)); };
+    auto withEnd = [&](QJsonObject g, qint64 readAt) {
+        const access_end::Label l = access_end::labelFor(endOf(g), readAt, tz);
+        g.insert("end", QJsonObject{{"state", l.state}, {"text", l.text}, {"date", l.date}});
+        return g;
+    };
+    auto same = [](const QJsonObject &a, const QJsonObject &b) {
+        return a.value("wallet") == b.value("wallet") && a.value("module") == b.value("module");
+    };
+    QJsonArray grants, expired;
+    for (const QJsonValue &v : m_automationRaw.value("grants").toArray()) {
+        const QJsonObject g = v.toObject();
+        if (access_end::inForce(endOf(g), now)) grants.append(withEnd(g, now));
+        else expired.append(withEnd(g, endOf(g)));
+    }
+    // A revoke the backend could not write to disk is still in its file: it comes back at the next
+    // start, so it stays listed (and hot) until a write succeeds, marked so the page can say so.
+    for (const QJsonValue &v : m_automationRaw.value("unsaved").toArray()) {
+        QJsonObject g = v.toObject();
+        if (!access_end::inForce(endOf(g), now)) continue;
+        g.insert("unsaved", true);
+        grants.append(withEnd(g, now));
+    }
+    for (const QJsonValue &v : m_automationRaw.value("expired").toArray()) {
+        const QJsonObject g = v.toObject();
+        bool listed = false;
+        for (const QJsonValue &e : expired) listed = listed || same(e.toObject(), g);
+        // Never beside a grant in force for the same module and wallet (it was renewed since).
+        for (const QJsonValue &e : grants) listed = listed || same(e.toObject(), g);
+        if (!listed) expired.append(withEnd(g, qMax(now, endOf(g))));
+    }
+    // One line a wallet, for the title: the grant to look at first.
+    QJsonObject summaries;
+    QHash<QString, QJsonObject> first;
+    QHash<QString, int> count;
+    for (const QJsonValue &v : grants) {
+        const QJsonObject g = v.toObject();
+        const QString w = g.value("wallet").toString();
+        count[w] += 1;
+        const int u = access_end::urgency(g.value("end").toObject().value("state").toString());
+        const bool better = !first.contains(w) || u > access_end::urgency(first[w].value("end").toObject().value("state").toString())
+                            || (u == access_end::urgency(first[w].value("end").toObject().value("state").toString())
+                                && endOf(g) > 0 && (endOf(first[w]) == 0 || endOf(g) < endOf(first[w])));
+        if (better) first[w] = g;
+    }
+    for (auto it = first.constBegin(); it != first.constEnd(); ++it) {
+        const QJsonObject e = it.value().value("end").toObject();
+        QString who = it.value().value("module").toString();
+        if (count[it.key()] > 1) who += QStringLiteral(" and %1 more").arg(count[it.key()] - 1);
+        summaries.insert(it.key(), QJsonObject{{"line", who + QStringLiteral(" may use it · ") + e.value("text").toString()},
+                                               {"state", e.value("state").toString()},
+                                               {"module", it.value().value("module").toString()}});
+    }
+    for (const QJsonValue &v : expired) {
+        const QJsonObject g = v.toObject();
+        const QString w = g.value("wallet").toString();
+        if (summaries.contains(w)) continue;
+        summaries.insert(w, QJsonObject{{"line", g.value("module").toString() + QStringLiteral("'s access ended on ")
+                                                  + g.value("end").toObject().value("date").toString()},
+                                        {"state", QStringLiteral("ended")},
+                                        {"module", g.value("module").toString()}});
+    }
+    const QString newDate = access_end::dateText(access_end::defaultEnd(now), tz);
+    const QJsonObject published{{"supported", true}, {"grants", grants}, {"expired", expired},
+                                {"dropped", m_automationRaw.value("dropped").toArray()},
+                                {"newEnd", QJsonObject{{"date", newDate}, {"text", QStringLiteral("until ") + newDate}}},
+                                {"summaries", summaries}};
+    const QString json = compact(published);
+    if (json != automationJson()) setAutomationJson(json);
+    // The sheet on screen says what the module holds and when 90 days would end: keep that true.
+    if (!m_automate.dispatch.isEmpty()) {
+        const QString sheet = automateSheetJson(published);
+        if (sheet != automateJson()) setAutomateJson(sheet);
+    }
+}
+
+QString MoneroWalletUiBackend::automateSheetJson(const QJsonObject &published) const {
+    QJsonObject o{{"request", m_automate.dispatch}, {"requester", m_automate.requester}, {"wallet", m_automate.wallet},
+                  {"module", m_automate.module}, {"scope", m_automate.scope}, {"purpose", m_automate.purpose},
+                  {"held", QString()}};
+    const QString newDate = access_end::dateText(access_end::defaultEnd(nowSecs()), zone());
+    o.insert("newEnd", QJsonObject{{"date", newDate}, {"text", QStringLiteral("until ") + newDate}});
+    for (const QJsonValue &v : published.value("grants").toArray()) {
+        const QJsonObject g = v.toObject();
+        if (g.value("wallet").toString() != m_automate.wallet || g.value("module").toString() != m_automate.module
+            || g.value("unsaved").toBool()) continue;
+        o.insert("held", g.value("scope").toString());
+        o.insert("heldEnd", g.value("end"));
+        // What approveAutomate checks it against: the end's date, or "none".
+        o.insert("heldKey", g.value("end").toObject().value("state").toString() == QLatin1String("none")
+                                ? QStringLiteral("none") : g.value("end").toObject().value("date").toString());
+    }
+    for (const QJsonValue &v : published.value("expired").toArray()) {
+        const QJsonObject g = v.toObject();
+        if (g.value("wallet").toString() == m_automate.wallet && g.value("module").toString() == m_automate.module)
+            o.insert("ended", QJsonObject{{"date", g.value("end").toObject().value("date")}});
+    }
+    return compact(o);
+}
+
+QString MoneroWalletUiBackend::grantAutomation(QString module, QString scope, QString end, QString shownEnd) {
     if (closing("granting automation")) return QStringLiteral("the app is closing");
     if constexpr (!canAutomate<WalletBackendClient>) return QStringLiteral("this wallet's backend cannot automate a wallet");
     static const QRegularExpression name(QStringLiteral("^[a-z][a-z0-9_]{0,63}$"));
@@ -462,6 +569,8 @@ QString MoneroWalletUiBackend::grantAutomation(QString module, QString scope, bo
     if (!name.match(module).hasMatch()) return QStringLiteral("a module's name, such as zxmr_module");
     if (scope != QLatin1String("duties") && scope != QLatin1String("duties+payouts"))
         return QStringLiteral("the scope is duties or duties+payouts");
+    if (end != QLatin1String("days") && end != QLatin1String("none") && end != QLatin1String("keep"))
+        return QStringLiteral("the end is 90 days, no end date, or the end it has");
     loadStatus();
     if (m_unloading) return QStringLiteral("the app is closing");
     const QJsonObject st = parse(statusJson());
@@ -471,19 +580,33 @@ QString MoneroWalletUiBackend::grantAutomation(QString module, QString scope, bo
     if (st.value("network").toString() == QLatin1String("mainnet")) return QStringLiteral("automation is for test networks only");
     const QString wallet = st.value("wallet").toString();
     QJsonObject doc{{"wallet", wallet}, {"module", module}, {"scope", scope}};
-    // Granting again replaces the grant, and with it its end time: the page showed that end, and
-    // it stays unless the person said to drop it. A whole number of seconds, never a float.
-    if (keepEnd) {
+    // The end is decided here, from one reading of the clock, and the date the sheet showed must be the
+    // date that is granted. A whole number of seconds, never a float.
+    const qint64 now = nowSecs();
+    if (end == QLatin1String("days")) {
+        const qint64 until = access_end::defaultEnd(now);
+        const QString date = access_end::dateText(until, zone());
+        if (date != shownEnd)
+            return QStringLiteral("90 days from now ends on %1, not on %2: check it again").arg(date, shownEnd);
+        doc.insert("expiresAt", until);
+    } else if (end == QLatin1String("none")) {
+        if (!shownEnd.isEmpty()) return QStringLiteral("this is not what was shown");
+    } else {
+        // Keep the end the module has now: the page showed it, and it stays.
         const QJsonObject held = parse(automation::status(modules().monero_wallet_backend));
         if (m_unloading) return QStringLiteral("the app is closing");
         if (!held.value("ok").toBool() || !held.value("grants").isArray())
             return QStringLiteral("the wallet backend did not say when this grant ends, so it was not changed");
+        qint64 kept = 0;
         for (const QJsonValue &v : held.value("grants").toArray()) {
             const QJsonObject g = v.toObject();
             if (g.value("wallet").toString() != wallet || g.value("module").toString() != module) continue;
-            const double end = g.value("expiresAt").toDouble(0);
-            if (end > 0) doc.insert("expiresAt", static_cast<qint64>(end));
+            kept = qint64(g.value("expiresAt").toDouble(0));
         }
+        if (kept <= 0 || !access_end::inForce(kept, now)) return QStringLiteral("this module has no end date to keep");
+        if (access_end::dateText(kept, zone()) != shownEnd)
+            return QStringLiteral("its end date is now %1, not %2: check it again").arg(access_end::dateText(kept, zone()), shownEnd);
+        doc.insert("expiresAt", kept);
     }
     const QJsonObject o = parse(automation::grant(modules().monero_wallet_backend, compact(doc)));
     if (!o.value("ok").toBool()) {
@@ -1366,8 +1489,7 @@ void MoneroWalletUiBackend::takeAutomate(const QString &dispatch, const QJsonObj
         return;
     }
     m_automate = Automate{dispatch, requester, wallet, module, scope, purpose};
-    setAutomateJson(compact(QJsonObject{{"request", dispatch}, {"requester", requester}, {"wallet", wallet},
-                                        {"module", module}, {"scope", scope}, {"purpose", purpose}}));
+    setAutomateJson(automateSheetJson(parse(automationJson())));
     m_automateExpiry.start(int(UnlockBook::kBrokerDeadlineMs));
     qInfo().noquote() << "monero_wallet_ui:" << kAutomate << "for" << requester << "is on screen: module" << module
                       << "on" << wallet << "(" + scope + ")";
@@ -1378,7 +1500,8 @@ void MoneroWalletUiBackend::takeAutomate(const QString &dispatch, const QJsonObj
 // are still that. A refusal that the person can't fix leaves the request waiting; one that ends it
 // answers the requester, and says why on the page.
 QString MoneroWalletUiBackend::approveAutomate(QString request, QString wallet, QString module, QString scope,
-                                               QString network, QString held) {
+                                               QString network, QString held, QString heldEnd, QString end,
+                                               QString newEnd) {
     if (closing("granting automation")) return QStringLiteral("the app is closing");
     const QString gone = QStringLiteral("this request is no longer waiting");
     if (request.isEmpty() || request != m_automate.dispatch) return gone;
@@ -1386,14 +1509,20 @@ QString MoneroWalletUiBackend::approveAutomate(QString request, QString wallet, 
     if (m_granting) return QStringLiteral("this is being granted");
     if (wallet != m_automate.wallet || module != m_automate.module || scope != m_automate.scope)
         return QStringLiteral("this is not what was asked");
-    auto end = [&](const QString &answer, const QString &why) {
+    if (end != QLatin1String("days") && end != QLatin1String("none")) return QStringLiteral("this is not what was shown");
+    if (end == QLatin1String("none") && !newEnd.isEmpty()) return QStringLiteral("this is not what was shown");
+    auto refuseEnd = [&](const QString &why) {
+        qInfo().noquote() << "monero_wallet_ui:" << kAutomate << "not granted:" << why;
+        return why;
+    };
+    auto end_ = [&](const QString &answer, const QString &why) {
         qInfo().noquote() << "monero_wallet_ui:" << kAutomate << "refused:" << why;
         say(QStringLiteral("automation: ") + why);  // the sheet goes with the request
         answerAutomate(false, {}, answer);
         return why;
     };
     if constexpr (!canAutomate<WalletBackendClient>) {
-        return end(QStringLiteral("failed"), QStringLiteral("this wallet's backend cannot automate a wallet"));
+        return end_(QStringLiteral("failed"), QStringLiteral("this wallet's backend cannot automate a wallet"));
     }
     loadStatus();
     if (m_unloading) return QStringLiteral("the app is closing");
@@ -1404,36 +1533,47 @@ QString MoneroWalletUiBackend::approveAutomate(QString request, QString wallet, 
     if (st.value("wallet").toString() != m_automate.wallet) return QStringLiteral("another wallet is open");
     const QString openNetwork = st.value("network").toString();
     if (openNetwork == QLatin1String("mainnet"))
-        return end(QStringLiteral("bad_request"), QStringLiteral("automation is for test networks only"));
+        return end_(QStringLiteral("bad_request"), QStringLiteral("automation is for test networks only"));
     if (openNetwork.isEmpty() || openNetwork != network) return QStringLiteral("the wallet's network is not the one shown");
     // What the module holds now, read again: the sheet may have shown it a moment ago.
     const QJsonObject status = parse(automation::status(modules().monero_wallet_backend));
     if (m_unloading) return QStringLiteral("the app is closing");
     if (request != m_automate.dispatch) return gone;
     if (!status.value("ok").toBool() || !status.value("grants").isArray()) return QStringLiteral("the wallet backend did not answer");
+    const qint64 now = nowSecs();
+    const QTimeZone tz = zone();
     QString holds;
-    double expiresAt = 0;
+    qint64 holdsEnd = 0;
     for (const QJsonValue &v : status.value("grants").toArray()) {
         const QJsonObject g = v.toObject();
         if (g.value("wallet").toString() != m_automate.wallet || g.value("module").toString() != m_automate.module) continue;
+        // One that has run out holds nothing (it admits nothing; the sheet showed it as ended).
+        if (!access_end::inForce(qint64(g.value("expiresAt").toDouble(0)), now)) continue;
         holds = g.value("scope").toString();
-        expiresAt = g.value("expiresAt").toDouble(0);
+        holdsEnd = qint64(g.value("expiresAt").toDouble(0));
     }
-    if (holds != held) {
+    // What it holds, scope and end, is what the sheet said: the end is part of what the person approves.
+    const QString holdsEndText = holds.isEmpty() ? QString() : holdsEnd > 0 ? access_end::dateText(holdsEnd, tz) : QStringLiteral("none");
+    if (holds != held || holdsEndText != heldEnd) {
         loadAutomation();
         return QStringLiteral("what this module holds changed while you looked: check it again");
     }
-    const QJsonObject done{{"wallet", m_automate.wallet}, {"module", m_automate.module}, {"scope", m_automate.scope},
-                           {"network", openNetwork}};
-    if (holds == scope) {
-        // Exactly this is held: nothing to change, and nothing re-granted (that would drop an end time).
-        qInfo().noquote() << "monero_wallet_ui:" << kAutomate << "confirmed: already granted";
-        answerAutomate(true, done, {});
-        return {};
-    }
     QJsonObject doc{{"wallet", m_automate.wallet}, {"module", m_automate.module}, {"scope", m_automate.scope}};
-    // A change of scope keeps the end the grant already has, never lifts it.
-    if (expiresAt > 0) doc.insert("expiresAt", static_cast<qint64>(expiresAt));
+    // The end is read at this press, from one reading of the clock; the date the sheet showed beside "90 days"
+    // is the date that is granted, or nothing is. Raised again for a module that holds the wallet, this is a
+    // renewal: it is always granted afresh, from now, whatever end the grant had (none included), and never wider
+    // than asked: the scope in the document is the one asked and shown.
+    qint64 until = 0;
+    if (end == QLatin1String("days")) {
+        until = access_end::defaultEnd(now);
+        const QString date = access_end::dateText(until, tz);
+        if (date != newEnd) {
+            loadAutomation();
+            publishAutomation();
+            return refuseEnd(QStringLiteral("90 days from now ends on %1, not on %2: check it again").arg(date, newEnd));
+        }
+        doc.insert("expiresAt", until);
+    }
     // The unload waits for this answer, rather than saying cancelled for a grant that went through.
     m_granting = true;
     const QString reply = automation::grant(modules().monero_wallet_backend, compact(doc));
@@ -1443,17 +1583,20 @@ QString MoneroWalletUiBackend::approveAutomate(QString request, QString wallet, 
         QString e = g.value("error").toString();
         if (e.isEmpty()) e = QStringLiteral("the wallet backend did not answer, so this may have been granted: check Settings");
         loadAutomation();
-        return end(QStringLiteral("failed"), e);
+        return end_(QStringLiteral("failed"), e);
     }
     // The answer says what the backend recorded; only that exactly is reported as granted.
     const QJsonObject granted = g.value("grant").toObject();
+    const qint64 recorded = qint64(granted.value("expiresAt").toDouble(0));
     if (granted.value("wallet").toString() != m_automate.wallet || granted.value("module").toString() != m_automate.module
-        || granted.value("scope").toString() != m_automate.scope) {
+        || granted.value("scope").toString() != m_automate.scope || recorded != until) {
         loadAutomation();
-        return end(QStringLiteral("failed"), QStringLiteral("the wallet backend did not confirm what was shown: check Settings"));
+        return end_(QStringLiteral("failed"), QStringLiteral("the wallet backend did not confirm what was shown: check Settings"));
     }
+    const QJsonObject done{{"wallet", m_automate.wallet}, {"module", m_automate.module}, {"scope", m_automate.scope},
+                           {"network", openNetwork}, {"expiresAt", until > 0 ? QJsonValue(until) : QJsonValue(QJsonValue::Null)}};
     qInfo().noquote() << "monero_wallet_ui: automation granted to" << m_automate.module << "on" << m_automate.wallet
-                      << "(" + m_automate.scope + ")";
+                      << "(" + m_automate.scope + ")" << (until > 0 ? "until " + access_end::dateText(until, tz) : QStringLiteral("with no end date"));
     loadAutomation();
     answerAutomate(true, done, {});
     return {};

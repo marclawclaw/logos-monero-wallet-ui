@@ -97,7 +97,7 @@
       "intent": "monero.wallet.automate",
       "params": [
         { "name": "wallet", "type": "string", "required": true,
-          "description": "The backend registry's name for the wallet the module would use. The person reviews the request here, read-only and prefilled, and decides; nothing is granted without their approval. Answers ok with {wallet, module, scope, network}, the values actually granted (also when the module already held exactly that); cancelled when the person declines or dismisses it; bad_request for malformed params, a wallet this app does not know, a wallet on mainnet (testnet only: the wallet is made hot) or a module name that fails the check; failed otherwise (another request waits, or the wallet backend refused or did not answer: a grant that was not answered may still hold, so read monero_wallet_backend.automation_status)" },
+          "description": "The backend registry's name for the wallet the module would use. The person reviews the request here, read-only and prefilled, and decides; nothing is granted without their approval. Answers ok with {wallet, module, scope, network, expiresAt}, the values actually granted: expiresAt is Unix seconds, or null for no end date (the person chooses 90 days, the default, or no end date, on the sheet). Raised again for a module that already holds the wallet it is a renewal: the sheet always shows it, says the current end and the new one, and grants afresh; cancelled when the person declines or dismisses it; bad_request for malformed params, a wallet this app does not know, a wallet on mainnet (testnet only: the wallet is made hot) or a module name that fails the check; failed otherwise (another request waits, or the wallet backend refused or did not answer: a grant that was not answered may still hold, so read monero_wallet_backend.automation_status)" },
         { "name": "module", "type": "string", "required": true,
           "description": "The module that would get access to the wallet, a module name (a lowercase letter, then lowercase letters, digits and underscores, at most 64 characters). The review sheet shows it next to the requester Logos reports, and says the asking app chose it: it is not checked to belong to the requester" },
         { "name": "scope", "type": "string", "required": true,
@@ -109,7 +109,8 @@
         { "name": "wallet", "type": "string", "required": true },
         { "name": "module", "type": "string", "required": true },
         { "name": "scope", "type": "string", "required": true },
-        { "name": "network", "type": "string", "required": true }
+        { "name": "network", "type": "string", "required": true },
+        { "name": "expiresAt", "type": "number", "required": false }
       ]
     },
     {

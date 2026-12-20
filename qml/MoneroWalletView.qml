@@ -124,12 +124,13 @@ Item {
     readonly property string automateAskStage: automateAskRequest === "" ? "" : !walletOpen ? "open"
                                                : status.wallet === automateAsk.wallet ? "review" : "other"
     // What the module holds on that wallet now ("" nothing), as the sheet shows it and the backend checks it.
-    readonly property string automateAskHeld: {
-        var gs = root.automationGrants
-        for (var i = 0; i < gs.length; i++)
-            if (gs[i].wallet === root.automateAsk.wallet && gs[i].module === root.automateAsk.module && !gs[i].unsaved) return gs[i].scope || ""
-        return ""
-    }
+    readonly property string automateAskHeld: root.automateAsk.held || ""
+    // The end the person chose on the sheet: "days" (90 days, the date beside it) or "none". The words and
+    // the dates are the backend's (access_end.h); this only says which one was picked.
+    property string automateAskEnd: "days"
+    readonly property var automateAskNewEnd: automateAsk.newEnd || ({})
+    readonly property var automateAskHeldEnd: automateAsk.heldEnd || null
+    readonly property var automateAskEnded: automateAsk.ended || null
     readonly property string automateAskScopeTitle: root.automateAsk.scope === "duties+payouts" ? "Its duties and its payouts" : "Its duties"
     property string automateAskError: ""
     property bool automateAskSending: false
@@ -161,7 +162,10 @@ Item {
         var req = root.automateAskRequest, a = root.automateAsk
         root.automateAskError = ""
         root.automateAskSending = true
-        logos.watch(backend.approveAutomate(req, root.status.wallet || "", a.module || "", a.scope || "", root.displayedNetwork, root.automateAskHeld),
+        // What was shown: what it holds and until when, and the choice with the date beside it.
+        logos.watch(backend.approveAutomate(req, root.status.wallet || "", a.module || "", a.scope || "", root.displayedNetwork,
+                                            root.automateAskHeld, a.heldKey || "", root.automateAskEnd,
+                                            root.automateAskEnd === "days" ? (root.automateAskNewEnd.date || "") : ""),
                     function (e) {
                         root.automateAskSending = false
                         if (e && req === root.automateAskRequest) root.automateAskError = root.friendlyError(e)
@@ -178,7 +182,37 @@ Item {
     function grantsOn(wallet) { return root.automationGrants.filter(function (g) { return g.wallet === wallet }) }
     readonly property var openGrants: walletOpen ? grantsOn(status.wallet || "") : []
     readonly property bool openHot: openGrants.length > 0
-    function hotLine(grants) { return "Hot · automated by " + grants.map(function (g) { return g.module }).join(", ") }
+    // A module's name in a title, which does not wrap an unbroken word: the whole name is in the text under it.
+    function shortModule(m) { return m.length > 18 ? m.slice(0, 17) + "…" : m }
+    function hotLine(grants) { return "Hot · automated by " + grants.map(function (g) { return root.shortModule(g.module) }).join(", ") }
+    // Grants that reached their end: they admit nothing, so they are not hot. Listed until renewed, dismissed or revoked.
+    readonly property var automationExpired: automation.expired || []
+    function expiredOn(wallet) { return root.automationExpired.filter(function (g) { return g.wallet === wallet }) }
+    readonly property var openExpired: walletOpen ? expiredOn(status.wallet || "") : []
+    // One line a wallet for its title, and the state of the grant to look at first (backend, from the clock).
+    readonly property var hotFirst: {
+        var gs = root.openGrants, m = root.openSummary ? root.openSummary.module : ""
+        for (var i = 0; i < gs.length; i++) if (gs[i].module === m) return gs[i]
+        return gs.length > 0 ? gs[0] : null
+    }
+    readonly property var openSummary: walletOpen && automation.summaries ? (automation.summaries[status.wallet || ""] || null) : null
+    // A tone for a state: a warning from 14 days before the end, red and bold from 3 days; ended is a warning.
+    function endColor(state) {
+        return state === "urgent" ? Theme.palette.error : (state === "soon" || state === "ended") ? Theme.palette.warning : Theme.palette.textSecondary
+    }
+    function endStrong(state) { return state === "urgent" || state === "ended" }
+    // A grant can only be renewed on the wallet that is open: access is given on a wallet the person unlocked.
+    function canRenew(wallet) { return root.ready && root.walletOpen && root.status.wallet === wallet && root.displayedNetwork !== "mainnet" }
+    readonly property string renewWhy: "Open this wallet to renew it: access is only given on a wallet you have unlocked."
+    function renewWords(g) { return g.end && g.end.state === "none" ? "Set an end date" : "Renew" }
+    // The renew sheet is the grant sheet, filled in with what the module holds.
+    property string automateRenewModule: ""
+    function renewAccess(g) {
+        root.automateRenewModule = g.module
+        root.automateRenewScope = g.scope
+        automateSheet.open()
+    }
+    property string automateRenewScope: ""
     function scopeWords(scope) { return scope === "duties+payouts" ? "its duties and its payouts" : "its duties" }
     readonly property string dutiesWords: "It can read this wallet's view key, transaction keys, received outputs and key images, sign "
                                           + "with its spend key, and build payouts, which still wait for you to confirm them."
@@ -188,7 +222,7 @@ Item {
     // A revoke the backend could not write down: gone for now, back at its next start.
     function hotWords(g) {
         return g.unsaved ? g.module + " is revoked for now, but that could not be saved, so it comes back when the wallet backend restarts"
-                         : g.module + " uses it for " + root.scopeWords(g.scope)
+                         : g.module + " uses it for " + root.scopeWords(g.scope) + " (" + (g.end ? g.end.text : "no end date") + ")"
     }
     readonly property var automationDropped: automation.dropped || []
     property var droppedSeen: ({})
@@ -196,6 +230,45 @@ Item {
     readonly property var droppedShown: root.automationDropped.filter(function (d) { return root.droppedSeen[root.droppedKey(d)] !== true })
     readonly property string payoutsWords: "Its duties, and it sends the payouts it builds itself: money leaves this wallet without "
                                            + "anyone confirming."
+    // One module's access to one wallet, as a label: who may use it, and when that ends (or ended), with Renew and
+    // Revoke (Dismiss, once it ended) beside it. Every line is one line, eliding at its end, so the label has the
+    // same height whatever the module's name or the date, and the page does not move when the status refreshes.
+    // A greyed Renew says why.
+    component AccessRow: ColumnLayout {
+        id: access
+        property var grant: ({})
+        property bool ended: false
+        property string tag: ""
+        property bool showWho: true
+        property bool canRenew: true
+        property string revokeName: "accessRevoke_" + access.tag
+        property string renewName: "accessRenew_" + access.tag
+        signal renew()
+        signal remove()
+        readonly property string state: access.grant.end ? access.grant.end.state : "none"
+        Layout.fillWidth: true
+        spacing: Theme.spacing.tiny / 2
+        LogosText { objectName: "accessWho_" + access.tag; visible: access.showWho; textFormat: Text.PlainText; Layout.fillWidth: true
+                    elide: Text.ElideRight; maximumLineCount: 1; font.weight: Theme.typography.weightBold
+                    text: access.ended ? access.grant.module + " had access" : access.grant.module + " may use this wallet" }
+        LogosText { objectName: "accessEnd_" + access.tag; textFormat: Text.PlainText; Layout.fillWidth: true; elide: Text.ElideRight; maximumLineCount: 1
+                    color: root.endColor(access.state); font.weight: root.endStrong(access.state) ? Theme.typography.weightBold : Font.Normal
+                    text: access.grant.end ? (access.grant.end.text.charAt(0).toUpperCase() + access.grant.end.text.slice(1)) : "" }
+        LogosText { objectName: "accessEnded_" + access.tag; visible: access.ended; textFormat: Text.PlainText; Layout.fillWidth: true; Layout.preferredWidth: 1
+                    wrapMode: Text.WrapAtWordBoundaryOrAnywhere; color: Theme.palette.textSecondary; font.pixelSize: Theme.typography.secondaryText
+                    text: "Access ended. " + access.grant.module + " can no longer sign with this wallet." }
+        RowLayout {
+            spacing: Theme.spacing.small
+            LogosButton { objectName: access.renewName; text: access.ended ? "Renew" : root.renewWords(access.grant); enabled: access.canRenew
+                          onClicked: access.renew() }
+            LogosButton { objectName: access.revokeName; text: access.ended ? "Dismiss" : "Revoke"; enabled: root.ready
+                          onClicked: access.remove() }
+        }
+        LogosText { objectName: "accessRenewWhy_" + access.tag; visible: !access.canRenew; textFormat: Text.PlainText; Layout.fillWidth: true
+                    Layout.preferredWidth: 1; wrapMode: Text.Wrap; color: Theme.palette.textTertiary; font.pixelSize: Theme.typography.secondaryText
+                    text: root.renewWhy }
+    }
+
     property string automationNote: ""
     function revokeAutomation(wallet, module) {
         root.automationNote = ""
@@ -206,6 +279,8 @@ Item {
     property string automateError: ""
     property bool automateSending: false
     property string automateScope: "duties"
+    // The end chosen on the grant sheet: "days" (90 days), "none", or "keep" (the end it has now).
+    property string automateEnd: "days"
     readonly property bool automateModuleValid: /^[a-z][a-z0-9_]{0,63}$/.test(automateModule.text.trim())
     // What the typed module holds on the open wallet now, if anything: granting again replaces it, end time and all.
     readonly property var automateHeld: {
@@ -213,11 +288,22 @@ Item {
         for (var i = 0; i < gs.length; i++) if (gs[i].module === m && !gs[i].unsaved) return gs[i]
         return null
     }
-    readonly property bool automateHasEnd: !!root.automateHeld && !!root.automateHeld.expiresAt
+    // What the typed module held once, and lost when its access ended.
+    readonly property var automateEnded: {
+        var gs = root.openExpired, m = automateModule.text.trim()
+        for (var i = 0; i < gs.length; i++) if (gs[i].module === m) return gs[i]
+        return null
+    }
+    readonly property bool automateHasEnd: !!root.automateHeld && !!root.automateHeld.end && root.automateHeld.end.state !== "none"
+    readonly property var automateNewEnd: automation.newEnd || ({})
+    // The date shown for the choice: the one that is granted, or nothing is.
+    readonly property string automateShownEnd: root.automateEnd === "days" ? (root.automateNewEnd.date || "")
+                                               : root.automateEnd === "keep" && root.automateHeld && root.automateHeld.end ? root.automateHeld.end.date : ""
     function grantAutomation() {
         root.automateError = ""
         root.automateSending = true
-        logos.watch(backend.grantAutomation(automateModule.text.trim(), root.automateScope, !root.automateHasEnd || automateKeepEnd.checked), function (e) {
+        logos.watch(backend.grantAutomation(automateModule.text.trim(), root.automateScope,
+                                            root.automateEnd, root.automateShownEnd), function (e) {
             root.automateSending = false
             if (e) root.automateError = root.friendlyError(e)
             else automateSheet.close()
@@ -1172,6 +1258,12 @@ Item {
                 LogosText { objectName: "walletSubtitle"; color: Theme.palette.textSecondary
                             font.pixelSize: Theme.typography.secondaryText; Layout.fillWidth: true; wrapMode: Text.Wrap
                             text: "Private payments: hold, send and receive Monero." }
+                // Which module may use the open wallet, and until when: one line, so the header keeps its height.
+                LogosText { objectName: "walletAccessLine"; visible: root.openSummary !== null; textFormat: Text.PlainText; Layout.fillWidth: true
+                            elide: Text.ElideRight; maximumLineCount: 1; font.pixelSize: Theme.typography.secondaryText
+                            color: root.openSummary ? root.endColor(root.openSummary.state) : Theme.palette.textSecondary
+                            font.weight: root.openSummary && root.endStrong(root.openSummary.state) ? Theme.typography.weightBold : Font.Normal
+                            text: root.openSummary ? root.openSummary.line : "" }
             }
             meta: [
                 LogosBadge {
@@ -1275,8 +1367,27 @@ Item {
             message: "While this wallet is open, " + root.openGrants.map(function (g) { return root.hotWords(g) }).join("; ")
                      + ", without anyone confirming. Its funds are at risk if that module, or whoever runs it, misbehaves: keep in it "
                      + "only what those duties need. " + root.revokeLimits + (root.automationNote !== "" ? " " + root.automationNote : "")
-            actions: [ LogosButton { objectName: "hotRevokeButton"; text: "Revoke"; enabled: root.ready
+            actions: [ LogosButton { objectName: "hotRenewButton"; text: root.hotFirst ? root.renewWords(root.hotFirst) : "Renew"
+                                     enabled: !!root.hotFirst && root.canRenew(root.status.wallet || "")
+                                     onClicked: root.renewAccess(root.hotFirst) },
+                       LogosButton { objectName: "hotRevokeButton"; text: "Revoke"; enabled: root.ready
                                      onClicked: root.revokeAutomation(root.status.wallet, "") } ]
+        }
+        // A grant that ended: it admits nothing, so the wallet is no longer hot because of it.
+        LogosNotice {
+            objectName: "endedNotice"
+            Layout.fillWidth: true
+            Layout.maximumWidth: root.contentMax; Layout.alignment: Qt.AlignHCenter
+            severity: LogosNotice.Warning
+            shown: root.ready && root.openExpired.length > 0
+            title: root.openExpired.length > 0 ? root.shortModule(root.openExpired[0].module) + "'s access ended on " + root.openExpired[0].end.date
+                                                 + (root.openExpired.length > 1 ? " (and " + (root.openExpired.length - 1) + " more, in Settings)" : "") : ""
+            message: root.openExpired.length > 0 ? "Access ended. " + root.openExpired[0].module + " can no longer sign with this wallet or use it in any way. "
+                                                   + "Renew it to let it carry on, or dismiss this." : ""
+            actions: [ LogosButton { objectName: "endedRenewButton"; text: "Renew"; enabled: root.openExpired.length > 0 && root.canRenew(root.status.wallet || "")
+                                     onClicked: root.renewAccess(root.openExpired[0]) },
+                       LogosButton { objectName: "endedDismissButton"; text: "Dismiss"; enabled: root.ready && root.openExpired.length > 0
+                                     onClicked: root.revokeAutomation(root.status.wallet, root.openExpired[0].module) } ]
         }
         LogosNotice {
             objectName: "nodeHoldsSendsNotice"
@@ -1474,15 +1585,31 @@ Item {
                                             text: root.hotLine(root.grantsOn(modelData.name)) + ". Its funds are at risk while it is open. " + root.revokeLimits
                                             textFormat: Text.PlainText; color: Theme.palette.error; font.weight: Theme.typography.weightBold
                                             Layout.fillWidth: true; wrapMode: Text.Wrap }
+                                // Which module may use it and until when, with Renew and Revoke; and what ended, with Renew and Dismiss.
+                                Repeater {
+                                    model: root.grantsOn(modelData.name)
+                                    delegate: AccessRow {
+                                        required property var modelData
+                                        grant: modelData; tag: modelData.wallet + "_" + modelData.module
+                                        canRenew: root.canRenew(modelData.wallet)
+                                        revokeName: "revokeWallet_" + modelData.wallet + "_" + modelData.module
+                                        onRenew: root.renewAccess(modelData)
+                                        onRemove: root.revokeAutomation(modelData.wallet, modelData.module)
+                                    }
+                                }
+                                Repeater {
+                                    model: root.expiredOn(modelData.name)
+                                    delegate: AccessRow {
+                                        required property var modelData
+                                        grant: modelData; ended: true; tag: modelData.wallet + "_" + modelData.module
+                                        canRenew: root.canRenew(modelData.wallet)
+                                        onRenew: root.renewAccess(modelData)
+                                        onRemove: root.revokeAutomation(modelData.wallet, modelData.module)
+                                    }
+                                }
                             }
                             // The filler puts Forget and Open at the end of their line when they are under the name.
-                            meta: [ Item { Layout.fillWidth: true }, LogosButton {
-                                objectName: "revokeWallet_" + modelData.name
-                                visible: root.grantsOn(modelData.name).length > 0
-                                text: "Revoke"
-                                enabled: root.ready
-                                onClicked: root.revokeAutomation(modelData.name, "")
-                            }, LogosIconButton {
+                            meta: [ Item { Layout.fillWidth: true }, LogosIconButton {
                                 objectName: "forgetWallet_" + modelData.name
                                 visible: root.canForget
                                 flat: true
@@ -2116,20 +2243,50 @@ Item {
                                 spacing: Theme.spacing.small
                                 ColumnLayout {
                                     spacing: Theme.spacing.tiny / 2
-                                    LogosText { textFormat: Text.PlainText; font.weight: Theme.typography.weightBold; Layout.fillWidth: true; wrapMode: Text.Wrap
+                                    LogosText { textFormat: Text.PlainText; font.weight: Theme.typography.weightBold; Layout.fillWidth: true; wrapMode: Text.WrapAtWordBoundaryOrAnywhere
                                                 color: Theme.palette.error; text: "Hot · automated by " + grantRow.modelData.module }
                                     LogosText { textFormat: Text.PlainText; Layout.fillWidth: true; wrapMode: Text.Wrap
                                                 color: Theme.palette.textSecondary; font.pixelSize: Theme.typography.secondaryText
                                                 text: (grantRow.modelData.unsaved ? "Revoked for now, but that could not be saved: it comes back when the wallet backend restarts. Revoke again to save it. Was for "
                                                                                   : "For ") + root.scopeWords(grantRow.modelData.scope)
-                                                      + (grantRow.modelData.grantedAt ? ", since " + root.whenOf(grantRow.modelData.grantedAt) : "")
-                                                      + (grantRow.modelData.expiresAt ? ", until " + root.whenOf(grantRow.modelData.expiresAt) : "") + "." }
+                                                      + (grantRow.modelData.grantedAt ? ", since " + root.whenOf(grantRow.modelData.grantedAt) : "") + "." }
+                                    AccessRow {
+                                        objectName: "accessRow_" + grantRow.modelData.module
+                                        grant: grantRow.modelData; showWho: false; tag: "settings_" + grantRow.modelData.wallet + "_" + grantRow.modelData.module
+                                        canRenew: root.canRenew(grantRow.modelData.wallet)
+                                        revokeName: "revokeGrant_" + grantRow.modelData.module
+                                        onRenew: root.renewAccess(grantRow.modelData)
+                                        onRemove: root.revokeAutomation(grantRow.modelData.wallet, grantRow.modelData.module)
+                                    }
                                     LogosText { objectName: "revokeLimits_" + grantRow.modelData.module; textFormat: Text.PlainText; Layout.fillWidth: true; wrapMode: Text.Wrap
                                                 color: Theme.palette.textSecondary; font.pixelSize: Theme.typography.secondaryText; text: root.revokeLimits }
                                 }
-                                meta: [ Item { Layout.fillWidth: true },
-                                        LogosButton { objectName: "revokeGrant_" + grantRow.modelData.module; text: "Revoke"
-                                                      onClicked: root.revokeAutomation(grantRow.modelData.wallet, grantRow.modelData.module) } ]
+                            }
+                        }
+                    }
+                    // What ended: not hot, and it can no longer sign with this wallet; renew it, or dismiss this.
+                    Repeater {
+                        model: root.automationSupported && root.walletOpen ? root.openExpired : []
+                        delegate: LogosFrame {
+                            id: endedRow
+                            required property var modelData
+                            Layout.fillWidth: true
+                            contentItem: ColumnLayout {
+                                spacing: Theme.spacing.tiny / 2
+                                LogosText { textFormat: Text.PlainText; font.weight: Theme.typography.weightBold; Layout.fillWidth: true; elide: Text.ElideRight
+                                            maximumLineCount: 1; text: endedRow.modelData.module + " · access ended" }
+                                LogosText { textFormat: Text.PlainText; Layout.fillWidth: true; wrapMode: Text.Wrap
+                                            color: Theme.palette.textSecondary; font.pixelSize: Theme.typography.secondaryText
+                                            text: "It had " + root.scopeWords(endedRow.modelData.scope)
+                                                  + (endedRow.modelData.grantedAt ? ", since " + root.whenOf(endedRow.modelData.grantedAt) : "") + "." }
+                                AccessRow {
+                                    objectName: "endedRow_" + endedRow.modelData.module
+                                    grant: endedRow.modelData; ended: true; showWho: false; tag: "settings_" + endedRow.modelData.wallet + "_" + endedRow.modelData.module
+                                    canRenew: root.canRenew(endedRow.modelData.wallet)
+                                    revokeName: "dismissEnded_" + endedRow.modelData.module
+                                    onRenew: root.renewAccess(endedRow.modelData)
+                                    onRemove: root.revokeAutomation(endedRow.modelData.wallet, endedRow.modelData.module)
+                                }
                             }
                         }
                     }
@@ -2349,10 +2506,15 @@ Item {
         id: automateSheet
         objectName: "automateSheet"
         closePolicy: root.sheetClosePolicy(root.automateSending)
-        title: "Automate this wallet"
+        title: root.automateRenewModule !== "" ? "Renew access" : "Automate this wallet"
         preferredWidth: root.wideSheetWidth
-        onOpened: { automateModule.text = ""; automateUnderstood.checked = false; root.automateScope = "duties"; root.automateError = "" }
-        onClosed: { automateModule.text = ""; automateUnderstood.checked = false; root.automateError = "" }
+        // Renewing starts from what the module holds: its name and its scope, and 90 days from now.
+        onOpened: {
+            automateModule.text = root.automateRenewModule; automateUnderstood.checked = false
+            root.automateEnd = "days"; root.automateError = ""
+            root.automateScope = root.automateRenewScope !== "" ? root.automateRenewScope : "duties"
+        }
+        onClosed: { automateModule.text = ""; automateUnderstood.checked = false; root.automateError = ""; root.automateRenewModule = ""; root.automateRenewScope = "" }
         body: ColumnLayout {
             spacing: Theme.spacing.small
             LogosText { objectName: "automateWalletLine"; textFormat: Text.PlainText; font.weight: Theme.typography.weightBold
@@ -2365,21 +2527,35 @@ Item {
                           title: "Test networks only"; message: "Automation isn't offered on mainnet." }
             LogosTextField { id: automateModule; objectName: "automateModuleField"; placeholderText: "Module, such as zxmr_module"
                              Layout.fillWidth: true; enabled: !root.automateSending
-                             onTextChanged: automateKeepEnd.checked = true }
-            // Granting a module that already holds this wallet replaces its grant: say what it holds, and keep its end.
-            LogosText { objectName: "automateHeldLine"; visible: !!root.automateHeld; Layout.fillWidth: true; Layout.preferredWidth: 1; wrapMode: Text.Wrap
+                             onTextChanged: root.automateEnd = "days" }
+            // Granting a module that already holds this wallet replaces its grant: say what it holds, and until when.
+            LogosText { objectName: "automateHeldLine"; visible: !!root.automateHeld; Layout.fillWidth: true; Layout.preferredWidth: 1; wrapMode: Text.WrapAtWordBoundaryOrAnywhere
                         textFormat: Text.PlainText; color: Theme.palette.textSecondary; font.pixelSize: Theme.typography.secondaryText
-                        text: root.automateHeld ? root.automateHeld.module + " already has " + root.scopeWords(root.automateHeld.scope) + " on this wallet"
-                                                  + (root.automateHeld.expiresAt ? ", until " + root.whenOf(root.automateHeld.expiresAt) : ", with no end date")
-                                                  + ". Granting again replaces that." : "" }
-            LogosCheckbox { id: automateKeepEnd; objectName: "automateKeepEnd"; visible: root.automateHasEnd; enabled: !root.automateSending
-                            Layout.fillWidth: true; checked: true
-                            text: root.automateHasEnd ? "Keep its end date, " + root.whenOf(root.automateHeld.expiresAt) : "" }
-            LogosRadioButton { objectName: "automateScope_duties"; checkable: false; checked: root.automateScope === "duties"
+                        text: root.automateHeld ? root.automateHeld.module + " already has " + root.scopeWords(root.automateHeld.scope) + " on this wallet ("
+                                                  + (root.automateHeld.end ? root.automateHeld.end.text : "") + "). Granting again replaces that." : "" }
+            LogosText { objectName: "automateEndedLine"; visible: !root.automateHeld && !!root.automateEnded; Layout.fillWidth: true; Layout.preferredWidth: 1
+                        wrapMode: Text.WrapAtWordBoundaryOrAnywhere; textFormat: Text.PlainText; color: Theme.palette.warning; font.pixelSize: Theme.typography.secondaryText
+                        text: root.automateEnded ? root.automateEnded.module + "'s access to this wallet ended on " + root.automateEnded.end.date + "." : "" }
+            // How long: 90 days (with the date it ends on), no end date, or the end it has now. 90 days is the default.
+            LogosText { text: "How long"; font.weight: Theme.typography.weightBold; Layout.topMargin: Theme.spacing.tiny }
+            LogosRadioButton { objectName: "automateEnd_days"; checkable: false; autoExclusive: false; checked: root.automateEnd === "days"; enabled: !root.automateSending
+                               Layout.fillWidth: true; text: "90 days, until " + (root.automateNewEnd.date || ""); onClicked: root.automateEnd = "days" }
+            LogosText { objectName: "automateEndDays"; Layout.fillWidth: true; Layout.preferredWidth: 1; wrapMode: Text.Wrap; textFormat: Text.PlainText
+                        color: Theme.palette.textSecondary; font.pixelSize: Theme.typography.secondaryText
+                        text: "After that it can no longer use this wallet, unless you renew it." }
+            LogosRadioButton { objectName: "automateEnd_none"; checkable: false; autoExclusive: false; checked: root.automateEnd === "none"; enabled: !root.automateSending
+                               Layout.fillWidth: true; text: "No end date"; onClicked: root.automateEnd = "none" }
+            LogosText { objectName: "automateEndNone"; Layout.fillWidth: true; Layout.preferredWidth: 1; wrapMode: Text.Wrap
+                        color: Theme.palette.textSecondary; font.pixelSize: Theme.typography.secondaryText
+                        text: "Access lasts until you remove it." }
+            LogosRadioButton { objectName: "automateEnd_keep"; visible: root.automateHasEnd; checkable: false; autoExclusive: false; checked: root.automateEnd === "keep"
+                               enabled: !root.automateSending; Layout.fillWidth: true
+                               text: root.automateHasEnd ? "Keep its end, " + root.automateHeld.end.text : ""; onClicked: root.automateEnd = "keep" }
+            LogosRadioButton { objectName: "automateScope_duties"; checkable: false; autoExclusive: false; checked: root.automateScope === "duties"
                                Layout.fillWidth: true; text: "Its duties"; onClicked: root.automateScope = "duties" }
             LogosText { Layout.fillWidth: true; Layout.preferredWidth: 1; wrapMode: Text.Wrap; color: Theme.palette.textSecondary
                         font.pixelSize: Theme.typography.secondaryText; text: root.dutiesWords }
-            LogosRadioButton { objectName: "automateScope_payouts"; checkable: false; checked: root.automateScope === "duties+payouts"
+            LogosRadioButton { objectName: "automateScope_payouts"; checkable: false; autoExclusive: false; checked: root.automateScope === "duties+payouts"
                                Layout.fillWidth: true; text: "Its duties and payouts"; onClicked: root.automateScope = "duties+payouts" }
             LogosText { Layout.fillWidth: true; Layout.preferredWidth: 1; wrapMode: Text.Wrap; color: Theme.palette.textSecondary
                         font.pixelSize: Theme.typography.secondaryText; text: root.payoutsWords }
@@ -2389,7 +2565,7 @@ Item {
                 message: "While it is open, the module uses this wallet without asking you"
                          + (root.automateScope === "duties+payouts" ? ", and sends payments out of it." : "; only its payouts still wait for you to confirm them.")
                          + " If the module, or whoever runs it, misbehaves, what it does can't be undone. Keep in this wallet only what"
-                         + " the duties need. It shows as hot until you revoke. " + root.revokeLimits
+                         + " the duties need. It shows as hot until it ends or you revoke it. " + root.revokeLimits
             }
             LogosCheckbox { id: automateUnderstood; objectName: "automateUnderstood"; enabled: !root.automateSending
                             Layout.fillWidth: true; text: "I understand the risk" }
@@ -2417,7 +2593,7 @@ Item {
         closePolicy: root.sheetClosePolicy(root.automateAskSending)
         title: root.automateAskStage === "other" ? "Switch wallet?" : "Let a module use this wallet?"
         preferredWidth: root.wideSheetWidth
-        onOpened: root.automateAskError = ""
+        onOpened: { root.automateAskError = ""; root.automateAskEnd = "days" }
         onClosed: {
             root.automateAskError = ""
             // Declined, by Decline, Escape or a press outside, with its wallet open. Answered, given up on, or the
@@ -2470,13 +2646,41 @@ Item {
                        value: root.automateAsk.purpose || ""; strong: false }
                 Fact { name: "scope"; label: "What the module could do"; value: root.automateAskScopeTitle
                        hint: root.automateAsk.scope === "duties+payouts" ? root.payoutsWords : root.dutiesWords }
+                // It holds this wallet already: a renewal, always on this sheet, never answered by itself.
                 LogosText {
                     objectName: "automateAskHeldLine"; visible: root.automateAskHeld !== ""; textFormat: Text.PlainText
-                    Layout.fillWidth: true; Layout.preferredWidth: 1; wrapMode: Text.Wrap; color: Theme.palette.warning
+                    Layout.fillWidth: true; Layout.preferredWidth: 1; wrapMode: Text.WrapAtWordBoundaryOrAnywhere; color: Theme.palette.warning
                     text: root.automateAskHeld === root.automateAsk.scope
-                          ? "“" + (root.automateAsk.module || "") + "” already has exactly this on this wallet. Nothing changes; confirming only tells the asking app."
+                          ? "“" + (root.automateAsk.module || "") + "” already has exactly this on this wallet. Allowing this renews it."
                           : "“" + (root.automateAsk.module || "") + "” already uses this wallet for " + root.scopeWords(root.automateAskHeld)
-                            + ". Allowing this changes it to " + root.scopeWords(root.automateAsk.scope || "") + "."
+                            + ". Allowing this changes it to " + root.scopeWords(root.automateAsk.scope || "")
+                            + (root.automateAskHeld === "duties+payouts" ? ", and it can no longer send payments without you." : ".")
+                }
+                // It held this wallet once, and its access ended.
+                LogosText {
+                    objectName: "automateAskEndedLine"; visible: root.automateAskHeld === "" && !!root.automateAskEnded; textFormat: Text.PlainText
+                    Layout.fillWidth: true; Layout.preferredWidth: 1; wrapMode: Text.WrapAtWordBoundaryOrAnywhere; color: Theme.palette.warning
+                    text: root.automateAskEnded ? "“" + (root.automateAsk.module || "") + "” had access to this wallet until it ended on "
+                                                  + root.automateAskEnded.date + ". Allowing this gives it access again." : ""
+                }
+                // How long: 90 days, with the date it ends on, or no end date. Nothing else to fill in.
+                LogosText { text: "How long"; font.weight: Theme.typography.weightBold; Layout.topMargin: Theme.spacing.tiny }
+                LogosRadioButton { objectName: "automateAskEnd_days"; checkable: false; autoExclusive: false; checked: root.automateAskEnd === "days"; enabled: !root.automateAskSending
+                                   Layout.fillWidth: true; text: "90 days, until " + (root.automateAskNewEnd.date || ""); onClicked: root.automateAskEnd = "days" }
+                LogosText { objectName: "automateAskEndDays"; Layout.fillWidth: true; Layout.preferredWidth: 1; wrapMode: Text.Wrap; textFormat: Text.PlainText
+                            color: Theme.palette.textSecondary; font.pixelSize: Theme.typography.secondaryText
+                            text: "After that it can no longer use this wallet, unless you renew it." }
+                LogosRadioButton { objectName: "automateAskEnd_none"; checkable: false; autoExclusive: false; checked: root.automateAskEnd === "none"; enabled: !root.automateAskSending
+                                   Layout.fillWidth: true; text: "No end date"; onClicked: root.automateAskEnd = "none" }
+                LogosText { objectName: "automateAskEndNone"; Layout.fillWidth: true; Layout.preferredWidth: 1; wrapMode: Text.Wrap
+                            color: Theme.palette.textSecondary; font.pixelSize: Theme.typography.secondaryText
+                            text: "Access lasts until you remove it." }
+                // A renewal says its end now and the end it would have.
+                LogosText {
+                    objectName: "automateAskEndChange"; visible: root.automateAskHeld !== "" && !!root.automateAskHeldEnd; textFormat: Text.PlainText
+                    Layout.fillWidth: true; Layout.preferredWidth: 1; wrapMode: Text.Wrap; font.weight: Theme.typography.weightBold
+                    text: "Its access now: " + (root.automateAskHeldEnd ? root.automateAskHeldEnd.text : "") + ". After you allow this: "
+                          + (root.automateAskEnd === "days" ? "until " + (root.automateAskNewEnd.date || "") : "no end date") + "."
                 }
                 LogosNotice { objectName: "automateAskMainnet"; Layout.fillWidth: true; severity: LogosNotice.Error
                               shown: root.displayedNetwork === "mainnet"
@@ -2488,7 +2692,7 @@ Item {
                              + " uses it without asking you"
                              + (root.automateAsk.scope === "duties+payouts" ? ", and sends payments out of it." : "; only its payouts still wait for you to confirm them.")
                              + " If the module, or whoever runs it, misbehaves, that can't be undone. Keep in this wallet only what the duties need."
-                             + " It stays hot until you revoke it in Settings. " + root.revokeLimits
+                             + " It stays hot until it ends or you revoke it in Settings. " + root.revokeLimits
                 }
             }
             LogosText { objectName: "automateAskError"; visible: text !== ""; Layout.fillWidth: true; Layout.preferredWidth: 1; wrapMode: Text.Wrap
@@ -2501,7 +2705,7 @@ Item {
             LogosButton {
                 objectName: "automateAskApprove"; visible: root.automateAskStage !== "other"
                 variant: LogosButton.Variant.Primary
-                text: root.automateAskSending ? "Granting…" : root.automateAskHeld === root.automateAsk.scope ? "Confirm"
+                text: root.automateAskSending ? "Granting…" : root.automateAskHeld === root.automateAsk.scope ? "Renew"
                       : root.automateAskHeld !== "" ? "Allow this change" : "Allow, and make it hot"
                 enabled: root.ready && !root.automateAskSending && root.automateAskStage === "review"
                          && root.displayedNetwork !== "mainnet" && root.displayedNetwork !== ""

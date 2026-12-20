@@ -107,7 +107,7 @@
           name = "monero-wallet-ui-backend-test";
           src = pkgs.lib.fileset.toSource {
             root = ./.;
-            fileset = pkgs.lib.fileset.unions [ ./src ./tests/backend ];
+            fileset = pkgs.lib.fileset.unions [ ./src ./tests/backend ./tests/access_end_test.cpp ];
           };
           nativeBuildInputs = [ pkgs.cmake pkgs.qt6.qtbase pkgs.qt6.qtremoteobjects ];
           buildInputs = [ pkgs.qt6.qtbase pkgs.qt6.qtremoteobjects ];
@@ -115,7 +115,7 @@
           cmakeDir = "../tests/backend";
           cmakeFlags = [ "-DLOGOS_SDK_INCLUDE=${logos-module-builder.inputs.logos-cpp-sdk}/cpp" ];
           doCheck = true;
-          checkPhase = "./backend_test";
+          checkPhase = "./access_end_test && ./backend_test";
           installPhase = "touch $out";
         };
 
