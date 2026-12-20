@@ -193,15 +193,21 @@ class MoneroWalletUi
 
     // ---- automation: a module using ONE wallet without a person (testnet only) ----
     // monero_wallet_backend's grants, as automation_status() lists them:
-    // { supported, grants: [{ wallet, module, scope: duties|duties+payouts, grantedAt, expiresAt?, hot, open }] }.
+    // { supported, grants: [{ wallet, module, scope: duties|duties+payouts, grantedAt, expiresAt?, hot, open,
+    //   unsaved? }], dropped: [{ wallet, module, scope, why }] }. `unsaved`: revoked, but the backend could not
+    // write that down, so it comes back at its next start: still listed, still hot. `dropped`: grants the
+    // backend took away because the wallet under that name is another one (or they predate wallet addresses).
     // supported false: the backend this app was built against has no automation. "" until read.
     // A wallet with a grant is HOT: while it is open, its module uses it without anyone confirming.
     PROP(QString automationJson="" READONLY)
     // Let `module` use the OPEN wallet (the person unlocked it) with `scope`. CUSTODIAN at the
     // backend. Refused on mainnet: automation is for test networks. "" once granted, else why not.
-    SLOT(QString grantAutomation(QString module, QString scope))
+    // Granting a module that already holds the wallet replaces its grant, and the backend drops the
+    // end time with it: keepEnd sends the end it has now again (as whole seconds), so it stays;
+    // false lets it run until revoked.
+    SLOT(QString grantAutomation(QString module, QString scope, bool keepEnd))
     // Take `module`'s grant on `wallet` away, or every grant on it when `module` is empty.
-    // "" once revoked, else why not.
+    // "" once revoked and saved, else why not, which includes "revoked for now, but not saved".
     SLOT(QString revokeAutomation(QString wallet, QString module))
 
     // ---- asks to other apps, through intents_module ----

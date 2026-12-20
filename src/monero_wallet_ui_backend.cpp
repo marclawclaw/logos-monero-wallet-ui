@@ -440,11 +440,21 @@ void MoneroWalletUiBackend::loadAutomation() {
     // Unread is not "no grants": what is shown stays until a read answers.
     if (o.contains("ok") && !o.value("ok").toBool()) return;
     if (!o.value("grants").isArray()) return;
-    const QString json = compact(QJsonObject{{"supported", true}, {"grants", o.value("grants").toArray()}});
+    // A revoke the backend could not write to disk is still in its file: it comes back at the next
+    // start, so it stays listed (and hot) until a write succeeds, marked so the page can say so.
+    QJsonArray grants = o.value("grants").toArray();
+    for (const QJsonValue &v : o.value("unsaved").toArray()) {
+        QJsonObject g = v.toObject();
+        g.insert("unsaved", true);
+        grants.append(g);
+    }
+    // What the backend took away because the wallet under its name is another one: said, not hidden.
+    const QJsonArray dropped = o.value("dropped").toArray();
+    const QString json = compact(QJsonObject{{"supported", true}, {"grants", grants}, {"dropped", dropped}});
     if (json != automationJson()) setAutomationJson(json);
 }
 
-QString MoneroWalletUiBackend::grantAutomation(QString module, QString scope) {
+QString MoneroWalletUiBackend::grantAutomation(QString module, QString scope, bool keepEnd) {
     if (closing("granting automation")) return QStringLiteral("the app is closing");
     if constexpr (!canAutomate<WalletBackendClient>) return QStringLiteral("this wallet's backend cannot automate a wallet");
     static const QRegularExpression name(QStringLiteral("^[a-z][a-z0-9_]{0,63}$"));
@@ -460,8 +470,22 @@ QString MoneroWalletUiBackend::grantAutomation(QString module, QString scope) {
         return QStringLiteral("open the wallet first: only an unlocked wallet can be automated");
     if (st.value("network").toString() == QLatin1String("mainnet")) return QStringLiteral("automation is for test networks only");
     const QString wallet = st.value("wallet").toString();
-    const QJsonObject o = parse(automation::grant(modules().monero_wallet_backend,
-                                                  compact(QJsonObject{{"wallet", wallet}, {"module", module}, {"scope", scope}})));
+    QJsonObject doc{{"wallet", wallet}, {"module", module}, {"scope", scope}};
+    // Granting again replaces the grant, and with it its end time: the page showed that end, and
+    // it stays unless the person said to drop it. A whole number of seconds, never a float.
+    if (keepEnd) {
+        const QJsonObject held = parse(automation::status(modules().monero_wallet_backend));
+        if (m_unloading) return QStringLiteral("the app is closing");
+        if (!held.value("ok").toBool() || !held.value("grants").isArray())
+            return QStringLiteral("the wallet backend did not say when this grant ends, so it was not changed");
+        for (const QJsonValue &v : held.value("grants").toArray()) {
+            const QJsonObject g = v.toObject();
+            if (g.value("wallet").toString() != wallet || g.value("module").toString() != module) continue;
+            const double end = g.value("expiresAt").toDouble(0);
+            if (end > 0) doc.insert("expiresAt", static_cast<qint64>(end));
+        }
+    }
+    const QJsonObject o = parse(automation::grant(modules().monero_wallet_backend, compact(doc)));
     if (!o.value("ok").toBool()) {
         const QString e = o.value("error").toString();
         return e.isEmpty() ? QStringLiteral("the wallet backend did not answer") : e;
@@ -480,8 +504,16 @@ QString MoneroWalletUiBackend::revokeAutomation(QString wallet, QString module) 
         const QString e = o.value("error").toString();
         return e.isEmpty() ? QStringLiteral("the wallet backend did not answer") : e;
     }
-    qInfo().noquote() << "monero_wallet_ui: automation revoked on" << wallet << (module.isEmpty() ? QStringLiteral("(every module)") : module);
     loadAutomation();
+    // Revoked, but the backend could not write that down: the grant comes back when it restarts.
+    // Said as the answer, and the page keeps the wallet hot (loadAutomation lists it as unsaved).
+    const QString warning = o.value("warning").toString();
+    if (!warning.isEmpty()) {
+        qWarning().noquote() << "monero_wallet_ui: automation revoke on" << wallet << "is not saved:" << warning;
+        return QStringLiteral("Revoked for now, but not saved: the grant comes back when the wallet backend restarts. "
+                              "Revoke again to try saving it. (%1)").arg(warning);
+    }
+    qInfo().noquote() << "monero_wallet_ui: automation revoked on" << wallet << (module.isEmpty() ? QStringLiteral("(every module)") : module);
     return {};
 }
 
@@ -1401,7 +1433,7 @@ QString MoneroWalletUiBackend::approveAutomate(QString request, QString wallet, 
     }
     QJsonObject doc{{"wallet", m_automate.wallet}, {"module", m_automate.module}, {"scope", m_automate.scope}};
     // A change of scope keeps the end the grant already has, never lifts it.
-    if (expiresAt > 0) doc.insert("expiresAt", expiresAt);
+    if (expiresAt > 0) doc.insert("expiresAt", static_cast<qint64>(expiresAt));
     // The unload waits for this answer, rather than saying cancelled for a grant that went through.
     m_granting = true;
     const QString reply = automation::grant(modules().monero_wallet_backend, compact(doc));

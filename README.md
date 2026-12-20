@@ -357,8 +357,19 @@ have upstream yet. This app is built for them already; nothing here forks them.
    - `grant_automation(doc)`, `doc` = `{ wallet, module, scope: "duties" | "duties+payouts", expiresAt? }`,
      and `revoke_automation(wallet, module)` (`module` "" revokes every grant on the wallet): custodian
      only, `{ ok }` or `{ ok: false, error }`.
-   - `automation_status()` → `{ grants: [{ wallet, module, scope, grantedAt, expiresAt?, hot: true, open }] }`.
+   - `automation_status()` → `{ grants: [{ wallet, module, scope, grantedAt, expiresAt?, hot: true, open }],
+     dropped: [{ wallet, module, scope, why }], unsaved: [grant] }`. `unsaved`: revoked, but the backend
+     could not write `automation.json`, so the grant comes back at its next start; `dropped`: taken away
+     because the wallet now under that name has another address, or it was made before grants carried one.
    - the `automation_changed` event.
+   - a grant is tied to the wallet's address, not its name, and `grant_automation` needs that wallet open;
+     granting a module again replaces its grant, **end time included**, so this app sends the end it has
+     again (as a whole number of seconds: a float is refused).
+   - **The engine.** What the sheets say, that a granted module's payouts "still wait for you to confirm
+     them", is true only when no other module can build and commit a transaction itself. That is the
+     engine fork at `f40ff07` or later (`create_transaction`, `commit_transaction`, `dispose_transaction`
+     and `deleteWallet` answer `monero_wallet_backend` only); an older engine lets any installed module
+     spend from an open wallet, whatever this app says. Ship the two together.
 
    The calls are made only where the typed client has them (`src/backend_ahead.h`); built against
    upstream's backend, Settings offers no automation and no wallet shows hot.
@@ -403,14 +414,22 @@ also sends the payouts it built, with no one confirming. `monero_wallet_backend`
   while it is open." on its card, with **Revoke**. Open, it has a red **HOT** badge in the title and,
   on every tab, a notice saying which module uses it for what, without anyone confirming, and to keep
   in it only what the duties need, with **Revoke** (every grant on it). Settings lists each grant with
-  its scope and when it was granted, each with its own Revoke. The list is read when a wallet opens,
+  its scope and when it was granted, each with its own Revoke. Wherever a grant is made or revoked, one
+  sentence says what revoking cannot undo: the module may keep the wallet's view key (it still sees what
+  the wallet receives) and anything it already signed or sent. The list is read when a wallet opens,
   on every refresh and on `automation_changed`; a read that fails keeps what is shown, so a hot wallet
   is never shown cold for want of an answer.
 - **Granting.** Settings → **Let a module use this wallet** opens a sheet on the **open** wallet only
   (the person unlocked it: for another, close this one and open that). It takes the module's name, the
   scope (duties first; what each lets the module do, said under it), a warning that the funds are at
   risk and that what the module does can't be undone, and "I understand the risk" before **Make it
-  hot**. Refused on mainnet, here and in the backend slot.
+  hot**. Refused on mainnet, here and in the backend slot. When the module already holds the wallet, the
+  sheet says what it holds and until when, and **keeps its end date** (a checkbox, ticked) unless the
+  person unticks it: granting again would otherwise drop it without a word.
+- **A revoke that is not saved.** If the backend cannot write the revoke to disk it says so: the app
+  shows "Revoked for now, but not saved", keeps the wallet hot, and says the grant comes back when the
+  wallet backend restarts; Revoke again retries. **A grant that was dropped** (another wallet now
+  under that name, or an old grant without an address) is listed in Settings, with why, until dismissed.
 - **Asked by a module.** `monero.wallet.automate` (see "Intents") puts the same grant on a review sheet,
   prefilled by the module's request, with the same warning: who asks as Logos reports it, the module named,
   the wallet and network, the purpose in the requester's words, and what it could do. The person only
