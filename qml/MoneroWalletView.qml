@@ -64,7 +64,7 @@ Item {
     readonly property bool unlockPending: backendUnlock !== ""
     // The intents_module request the open sheet shows, handed back when it closes without an open.
     property string backendUnlockRequest: ""
-    // What another app asked this wallet to share (monero.wallet.receive_address, monero.wallet.tx_key),
+    // What another app asked this wallet to share (monero.addresses.share, monero.wallet.tx_key),
     // as the backend holds it until the person shares or declines on the share sheet. With no wallet
     // open it waits, said on the Wallets screen; named for a wallet, that wallet's open sheet comes up.
     readonly property var backendShare: ready ? j(backend.shareJson, "{}") : ({})
@@ -74,15 +74,15 @@ Item {
     readonly property bool shareOtherWallet: shareRequest !== "" && walletOpen && !!backendShare.wallet && status.wallet !== backendShare.wallet
     property string shareError: ""
     property bool shareSending: false
-    // The address picked on the sheet: -1 a new one; 0 the main address, the only choice when it is asked for alone.
-    property int sharePick: -1
+    // An address asked for on another network than the open wallet's: it cannot be given from this one.
+    readonly property bool shareOtherNetwork: shareRequest !== "" && !shareIsTxKey && walletOpen && backendShare.network !== status.network
     // The request whose wallet's open sheet was offered, once.
     property string shareOpenOffered: ""
     onShareRequestChanged: Qt.callLater(root.showShare)
     function showShare() {
         if (root.shareRequest === "") { if (shareSheet.opened) shareSheet.close(); return }
         if (root.walletOpen) {
-            if (!shareSheet.opened) { root.shareError = ""; root.sharePick = root.backendShare.primary ? 0 : -1; shareSheet.open() }
+            if (!shareSheet.opened) { root.shareError = ""; shareSheet.open() }
             return
         }
         if (shareSheet.opened) shareSheet.close()
@@ -97,7 +97,7 @@ Item {
         sharePw.text = ""
         root.shareError = ""
         root.shareSending = true
-        var call = root.shareIsTxKey ? backend.shareTxKey(req, pw) : backend.shareAddress(req, root.sharePick)
+        var call = root.shareIsTxKey ? backend.shareTxKey(req, pw) : backend.shareAddress(req)
         logos.watch(call, function (e) {
             root.shareSending = false
             if (e && req === root.shareRequest) root.shareError = root.friendlyError(e)
@@ -1137,11 +1137,6 @@ Item {
         for (var i = 0; i < subs.length; i++) if (subs[i].index === root.selectedIndex) return subs[i]
         return ({})
     }
-    // The main address alone, for a request that asks for no other.
-    readonly property var shareMainRow: {
-        var main = root.receiveRows.filter(function (r) { return r.index === 0 })
-        return main.length ? main : [{ index: 0, address: "" }]
-    }
     function addressTitle(sub) {
         if (!sub || sub.index === undefined) return ""
         if (sub.index === 0) return "Main address" + (sub.label && sub.label !== "Primary account" ? " · " + sub.label : "")
@@ -1454,7 +1449,7 @@ Item {
                 shown: root.shareRequest !== "" && !root.walletOpen
                 title: root.shareIsTxKey ? "A transaction key was asked for" : "An address was asked for"
                 message: (root.backendShare.requester || "Another app")
-                         + (root.shareIsTxKey ? " asks for the key of a payment you sent" : " asks for an address to be paid to")
+                         + (root.shareIsTxKey ? " asks for the key of a payment you sent" : " asks for a " + (root.backendShare.network || "") + " address to be paid to")
                          + (root.backendShare.wallet ? ", from a wallet it named. Open that wallet to decide." : ". Open the wallet to use, then decide.")
                 actions: [
                     LogosButton { objectName: "shareWaitsOpen"; visible: !!root.backendShare.wallet; text: "Open"
@@ -2685,6 +2680,11 @@ Item {
                 LogosNotice { objectName: "automateAskMainnet"; Layout.fillWidth: true; severity: LogosNotice.Error
                               shown: root.displayedNetwork === "mainnet"
                               title: "Test networks only"; message: "Automation isn't offered on mainnet." }
+                LogosText {
+                    objectName: "automateAskAddress"; Layout.fillWidth: true; Layout.preferredWidth: 1; wrapMode: Text.Wrap; textFormat: Text.PlainText
+                    text: "Allowing also gives " + (root.automateAsk.requester || "the asking app") + " this wallet's main address"
+                          + (root.receive.address ? ": " + root.receive.address : ".")
+                }
                 LogosNotice {
                     objectName: "automateAskWarning"; Layout.fillWidth: true; severity: LogosNotice.Error
                     title: "This wallet's funds are at risk"
@@ -2714,7 +2714,7 @@ Item {
         ]
     }
 
-    // Share an address or a transaction key another app asked for (monero.wallet.receive_address,
+    // Share an address or a transaction key another app asked for (monero.addresses.share,
     // monero.wallet.tx_key). The backend answers; closing the sheet while the wallet is open declines.
     LogosDialog {
         id: shareSheet
@@ -2738,41 +2738,37 @@ Item {
             LogosText { objectName: "shareOtherWalletLine"; visible: root.shareOtherWallet; textFormat: Text.PlainText; wrapMode: Text.Wrap
                         Layout.fillWidth: true; Layout.preferredWidth: 1; color: Theme.palette.warning
                         text: "It asks for the wallet “" + (root.backendShare.wallet || "") + "”. Close this one to open that one, or decline." }
-            // An address: a new one, or one this wallet has unless a new one was asked for.
+            LogosText { objectName: "shareOtherNetworkLine"; visible: root.shareOtherNetwork; textFormat: Text.PlainText; wrapMode: Text.Wrap
+                        Layout.fillWidth: true; Layout.preferredWidth: 1; color: Theme.palette.warning
+                        text: "It asks for a " + (root.backendShare.network || "") + " address, and this wallet is on " + (root.status.network || "")
+                              + ". Close this one to open a " + (root.backendShare.network || "") + " wallet, or decline." }
+            // An address: always a new one. What the requester says is shown as its words.
             ColumnLayout {
-                visible: !root.shareIsTxKey && !root.shareOtherWallet
+                visible: !root.shareIsTxKey
                 Layout.fillWidth: true
                 spacing: Theme.spacing.small
+                LogosText { objectName: "sharePurposeLine"; textFormat: Text.PlainText; wrapMode: Text.Wrap; Layout.fillWidth: true
+                            Layout.preferredWidth: 1; text: "It says this is for: " + (root.backendShare.purpose || "") }
                 LogosText { objectName: "shareLabelLine"; visible: !!root.backendShare.label; textFormat: Text.PlainText; wrapMode: Text.Wrap
-                            Layout.fillWidth: true; Layout.preferredWidth: 1; text: "For: " + (root.backendShare.label || "") }
+                            Layout.fillWidth: true; Layout.preferredWidth: 1; text: "Label: " + (root.backendShare.label || "") }
+                LogosText { objectName: "shareAmountLine"; visible: !!root.backendShare.amountXmr; textFormat: Text.PlainText; wrapMode: Text.Wrap
+                            Layout.fillWidth: true; Layout.preferredWidth: 1; text: "Amount asked to be paid: " + (root.backendShare.amountXmr || "") + " XMR" }
+                LogosText { objectName: "shareClaimsTitle"; visible: (root.backendShare.claims || []).length > 0; Layout.fillWidth: true
+                            color: Theme.palette.textSecondary; text: "The app also says:" }
                 Repeater {
-                    objectName: "shareChoices"
-                    model: root.backendShare.primary ? root.shareMainRow : [{ index: -1 }].concat(root.backendShare.fresh ? [] : root.receiveRows)
-                    delegate: RowLayout {
-                        id: choice
-                        required property var modelData
-                        Layout.fillWidth: true
-                        spacing: Theme.spacing.small
-                        LogosRadioButton { objectName: "sharePick_" + choice.modelData.index; checkable: false
-                                           checked: root.sharePick === choice.modelData.index; onClicked: root.sharePick = choice.modelData.index
-                                           Accessible.name: choice.modelData.index < 0 ? "A new address" : "Address " + choice.modelData.index }
-                        ColumnLayout {
-                            Layout.fillWidth: true
-                            spacing: 0
-                            TapHandler { onTapped: root.sharePick = choice.modelData.index }
-                            LogosText { textFormat: Text.PlainText; Layout.fillWidth: true; elide: Text.ElideRight
-                                        text: choice.modelData.index < 0 ? (root.backendShare.fresh ? "A new address, made for this" : "A new address (recommended)")
-                                                                         : root.addressTitle(choice.modelData) }
-                            LogosText { visible: choice.modelData.index >= 0; textFormat: Text.PlainText; Layout.fillWidth: true; elide: Text.ElideMiddle
-                                        font.pixelSize: Theme.typography.secondaryText; color: Theme.palette.textTertiary; text: choice.modelData.address || "" }
-                        }
+                    model: root.backendShare.claims || []
+                    delegate: LogosText {
+                        required property string modelData
+                        required property int index
+                        objectName: "shareClaim" + index
+                        textFormat: Text.PlainText; wrapMode: Text.Wrap; Layout.fillWidth: true; Layout.preferredWidth: 1
+                        color: Theme.palette.textSecondary; font.pixelSize: Theme.typography.secondaryText; text: modelData
                     }
                 }
-                LogosText { Layout.fillWidth: true; Layout.preferredWidth: 1; wrapMode: Text.Wrap; color: Theme.palette.textSecondary
+                LogosText { objectName: "shareWhatLine"; Layout.fillWidth: true; Layout.preferredWidth: 1; wrapMode: Text.Wrap; color: Theme.palette.textSecondary
                             font.pixelSize: Theme.typography.secondaryText
-                            text: "With an address, anyone can pay you; it doesn't let them spend or see your balance. "
-                                  + (root.backendShare.primary ? "It asked for the main address, the one this wallet's keys sign for: there is no other choice."
-                                                               : "A new address keeps this payment apart from your others.") }
+                            text: "A new address is made for this request. With it, anyone can pay you; it doesn't let them spend or see your balance. "
+                                  + "Making it stays in your wallet: nobody outside this request sees anything." }
             }
             // A transaction key: which payment, what the key gives away, and the password that unlocks it.
             ColumnLayout {
@@ -2801,14 +2797,14 @@ Item {
         }
         rightActions: [
             LogosButton { objectName: "shareDeclineButton"; text: "Decline"; enabled: !root.shareSending; onClicked: shareSheet.close() },
-            LogosButton { objectName: "shareCloseWalletButton"; visible: root.shareOtherWallet; text: root.busy ? "Closing…" : "Close this wallet"
+            LogosButton { objectName: "shareCloseWalletButton"; visible: root.shareOtherWallet || root.shareOtherNetwork; text: root.busy ? "Closing…" : "Close this wallet"
                           enabled: !root.busy; onClicked: backend.closeWallet() },
             LogosButton {
                 id: shareButton
                 objectName: "shareButton"; visible: !root.shareOtherWallet
                 variant: LogosButton.Variant.Primary
                 text: root.shareSending ? "Sharing…" : root.shareIsTxKey ? "Share key" : "Share address"
-                enabled: root.ready && !root.shareSending && root.shareRequest !== ""
+                enabled: root.ready && !root.shareSending && root.shareRequest !== "" && !root.shareOtherNetwork
                 onClicked: root.share()
             }
         ]

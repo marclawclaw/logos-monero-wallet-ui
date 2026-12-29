@@ -107,7 +107,7 @@
           name = "monero-wallet-ui-backend-test";
           src = pkgs.lib.fileset.toSource {
             root = ./.;
-            fileset = pkgs.lib.fileset.unions [ ./src ./tests/backend ./tests/access_end_test.cpp ];
+            fileset = pkgs.lib.fileset.unions [ ./src ./tests/backend ./tests/access_end_test.cpp ./tests/address_share_test.cpp ];
           };
           nativeBuildInputs = [ pkgs.cmake pkgs.qt6.qtbase pkgs.qt6.qtremoteobjects ];
           buildInputs = [ pkgs.qt6.qtbase pkgs.qt6.qtremoteobjects ];
@@ -115,7 +115,7 @@
           cmakeDir = "../tests/backend";
           cmakeFlags = [ "-DLOGOS_SDK_INCLUDE=${logos-module-builder.inputs.logos-cpp-sdk}/cpp" ];
           doCheck = true;
-          checkPhase = "./access_end_test && ./backend_test";
+          checkPhase = "./access_end_test && ./address_share_test && ./backend_test";
           installPhase = "touch $out";
         };
 
@@ -142,7 +142,7 @@
           meta=${app}/lib/monero_wallet_ui_backend/metadata.json
           jq -e '[.provides[].intent] | contains(["monero.wallet.unlock", "monero.accounts.manage",
                                                   "monero.wallet.send", "monero.wallet.review_send",
-                                                  "monero.wallet.receive_address", "monero.wallet.tx_key",
+                                                  "monero.addresses.share", "monero.wallet.tx_key",
                                                   "monero.wallet.automate"])' "$meta" > /dev/null \
             || { echo "FAIL: the backend's metadata.json does not provide all seven intents"; exit 1; }
           jq -e '[.provides[] | select(.handoff == true) | .intent] | sort == ["monero.accounts.manage", "monero.wallet.send"]' \

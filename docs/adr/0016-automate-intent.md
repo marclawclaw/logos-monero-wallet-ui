@@ -10,7 +10,7 @@ zXMR's operator has to let its core module `zxmr_module` use one Monero wallet. 
 
 ## Decision
 
-A new intent, `monero.wallet.automate { wallet, module, scope, purpose? }`, answered `{ wallet, module, scope, network }` once the person has decided.
+A new intent, `monero.wallet.automate { wallet, module, scope, purpose? }`, answered `{ wallet, module, scope, network, address, expiresAt }` once the person has decided.
 
 - **Straight to a review sheet.** Closed wallet: its password prompt, then the review, with no other navigation (Cancel there declines). Another wallet open: the sheet says so and offers one step, Switch wallet, which closes it and goes on to the prompt.
 - **Prefilled, and the click is the consent.** No text field and no checkbox. The funds-at-risk warning sits right above the two buttons, Decline and "Allow, and make it hot". This replaces the Settings sheet's "I understand the risk" checkbox, which is there because that sheet has a field to fill; a sheet that is read and pressed has no place for a second tick. (The first version had no choice at all; it now has the one below, see "Amendment: access ends".)
@@ -35,6 +35,10 @@ A new intent, `monero.wallet.automate { wallet, module, scope, purpose? }`, answ
 - **Settings' manual grant keeps its power to keep the date.** The old "Keep its end date" checkbox is the third choice there ("Keep its end, ..."), offered only when the module holds an end. It is not the default: 90 days is.
 
 **Cost.** The sheet is no longer purely read-and-press; it has one choice, which has a default and which the warning above the buttons does not depend on. "No end date" is still a standing approval, as this ADR already says; it is now one the person chose by name.
+
+## Amendment: the answer carries the main address (2026-12-29)
+
+`monero.wallet.receive_address` is gone: its place is taken by the Monero profile's `monero.addresses.share` (LIP 601), which hands out new subaddresses only. A reserve needs the wallet's **main address** (account 0, index 0: Monero sends change there), so this intent's answer carries it, as `address`, and no other intent hands it out. It is the address the backend records on the grant, read from the engine; a grant reply without one is `failed`. The review sheet says before the click that the requester is given it. A requester therefore learns a wallet's main address only by being allowed to use the wallet.
 
 ## Not claimed
 

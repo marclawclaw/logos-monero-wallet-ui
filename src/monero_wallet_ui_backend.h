@@ -10,6 +10,7 @@
 #include <QTimeZone>
 #include <QTimer>
 
+#include "address_share.h"
 #include "rep_monero_wallet_ui_source.h"
 #include "logos_module_context.h"
 #include "unlock_book.h"
@@ -65,7 +66,7 @@ public:
     // Intents delivered through intents_module.
     void dismissUnlock(QString request) override;
     void takeSendFill() override;
-    QString shareAddress(QString request, int index) override;
+    QString shareAddress(QString request) override;
     QString shareTxKey(QString request, QString password) override;
     void dismissShare(QString request) override;
     QString approveAutomate(QString request, QString wallet, QString module, QString scope, QString network,
@@ -133,7 +134,7 @@ private:
     // that, "" when it is. A send that isn't comes off the sheet, cancelled, and the review fails.
     QString inexact(const QJsonObject &preview) const;
     void refuseInexact(const QString &id, const QString &why);
-    // monero.wallet.receive_address and monero.wallet.tx_key: one request to share at a time, held
+    // monero.addresses.share and monero.wallet.tx_key: one request to share at a time, held
     // for the person (shareJson) until they share or decline, or intents_module gives up on it.
     enum ShareKind { AddressShare, TxKeyShare };
     void takeShare(ShareKind kind, const QString &dispatch, const QJsonObject &params, const QString &requester);
@@ -217,11 +218,11 @@ private:
     // The share request on screen: its delivery ("" when none waits), what it asks for, and the timer
     // that drops it at intents_module's deadline.
     struct Share {
-        QString dispatch, requester, wallet, label, txid;
+        // `wallet` and `txid`: monero.wallet.tx_key's.
+        QString dispatch, requester, wallet, txid;
         ShareKind kind = AddressShare;
-        bool fresh = false;
-        // Only the main address (index 0) will do.
-        bool primary = false;
+        // monero.addresses.share's request.
+        address_share::Request address;
     } m_share;
     QTimer m_shareExpiry;
     // The monero.wallet.automate request on screen: its delivery ("" when none waits), who Logos says

@@ -75,29 +75,36 @@
       ]
     },
     {
-      "intent": "monero.wallet.receive_address",
+      "intent": "monero.addresses.share",
       "params": [
-        { "name": "wallet", "type": "string", "required": false,
-          "description": "The backend registry's name for the wallet to be paid into; left out, the open wallet, or the one the person opens" },
-        { "name": "label", "type": "string", "required": false,
-          "description": "What the address is for, at most 64 characters: shown to the person, and a new address's label" },
-        { "name": "fresh", "type": "bool", "required": false,
-          "description": "true: a new subaddress, made for this request. Otherwise the person picks a new one (offered first) or one the wallet has" }
+        { "name": "purpose", "type": "string", "required": true,
+          "description": "What this is for, in the requester's words: one line of 1 to 256 characters, shown as its words" },
+        { "name": "effect", "type": "object", "required": true,
+          "description": "monero.address.v1: { schema, chain, account?, label?, amount?, reuse? }. chain is monero:<first 32 hex characters of the genesis block hash>, or monero:regtest; account only 0; label at most 64 bytes; amount decimal piconero; reuse never (the default) or ask. A new subaddress is made either way. Answers ok with the receipt { state: \"done\", effect (the effect digest), disclosed: [], refs, address (CAIP-10), fresh: true, uri }; cancelled when the person declines or after expiresAt; bad_request for a malformed request or an expect that does not match; failed for a chain or account this wallet does not serve, legs, or another request waiting" },
+        { "name": "manifest", "type": "object", "required": false },
+        { "name": "expect", "type": "object", "required": false },
+        { "name": "exact", "type": "bool", "required": false },
+        { "name": "agreement", "type": "object", "required": false },
+        { "name": "provenance", "type": "array", "required": false },
+        { "name": "legs", "type": "array", "required": false },
+        { "name": "refs", "type": "array", "required": false },
+        { "name": "expiresAt", "type": "number", "required": false }
       ],
       "result": [
+        { "name": "state", "type": "string", "required": true },
+        { "name": "effect", "type": "string", "required": true },
+        { "name": "disclosed", "type": "array", "required": true },
+        { "name": "refs", "type": "array", "required": true },
         { "name": "address", "type": "string", "required": true },
-        { "name": "wallet", "type": "string", "required": true },
-        { "name": "network", "type": "string", "required": true },
-        { "name": "accountIndex", "type": "number", "required": true },
-        { "name": "addressIndex", "type": "number", "required": true },
-        { "name": "label", "type": "string", "required": true }
+        { "name": "fresh", "type": "bool", "required": true },
+        { "name": "uri", "type": "string", "required": true }
       ]
     },
     {
       "intent": "monero.wallet.automate",
       "params": [
         { "name": "wallet", "type": "string", "required": true,
-          "description": "The backend registry's name for the wallet the module would use. The person reviews the request here, read-only and prefilled, and decides; nothing is granted without their approval. Answers ok with {wallet, module, scope, network, expiresAt}, the values actually granted: expiresAt is Unix seconds, or null for no end date (the person chooses 90 days, the default, or no end date, on the sheet). Raised again for a module that already holds the wallet it is a renewal: the sheet always shows it, says the current end and the new one, and grants afresh; cancelled when the person declines or dismisses it; bad_request for malformed params, a wallet this app does not know, a wallet on mainnet (testnet only: the wallet is made hot) or a module name that fails the check; failed otherwise (another request waits, or the wallet backend refused or did not answer: a grant that was not answered may still hold, so read monero_wallet_backend.automation_status)" },
+          "description": "The backend registry's name for the wallet the module would use. The person reviews the request here, read-only and prefilled, and decides; nothing is granted without their approval. Answers ok with {wallet, module, scope, network, address, expiresAt}, the values actually granted: address is the wallet's main address (account 0, index 0), which only this intent hands out, and expiresAt is Unix seconds, or null for no end date (the person chooses 90 days, the default, or no end date, on the sheet). Raised again for a module that already holds the wallet it is a renewal: the sheet always shows it, says the current end and the new one, and grants afresh; cancelled when the person declines or dismisses it; bad_request for malformed params, a wallet this app does not know, a wallet on mainnet (testnet only: the wallet is made hot) or a module name that fails the check; failed otherwise (another request waits, or the wallet backend refused or did not answer: a grant that was not answered may still hold, so read monero_wallet_backend.automation_status)" },
         { "name": "module", "type": "string", "required": true,
           "description": "The module that would get access to the wallet, a module name (a lowercase letter, then lowercase letters, digits and underscores, at most 64 characters). The review sheet shows it next to the requester Logos reports, and says the asking app chose it: it is not checked to belong to the requester" },
         { "name": "scope", "type": "string", "required": true,
@@ -110,6 +117,7 @@
         { "name": "module", "type": "string", "required": true },
         { "name": "scope", "type": "string", "required": true },
         { "name": "network", "type": "string", "required": true },
+        { "name": "address", "type": "string", "required": true },
         { "name": "expiresAt", "type": "number", "required": false }
       ]
     },

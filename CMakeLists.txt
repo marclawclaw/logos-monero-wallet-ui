@@ -22,6 +22,8 @@ logos_module(
         src/ask_book.cpp
         src/access_end.h
         src/access_end.cpp
+        src/address_share.h
+        src/address_share.cpp
         src/backend_ahead.h
         src/qrcodegen.hpp
         src/qrcodegen.cpp

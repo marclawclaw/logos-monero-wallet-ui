@@ -8,6 +8,7 @@
 #include "logos_sdk.h"
 #include "monero_wallet_ui_backend.h"
 #include "backend_ahead.h"
+#include "address_share.h"
 
 namespace {
 QJsonObject parse(const QString &s) { return QJsonDocument::fromJson(s.toUtf8()).object(); }
@@ -25,11 +26,18 @@ QString automateParams(const QString &wallet = QStringLiteral("w"), const QStrin
     return QString::fromUtf8(QJsonDocument(o).toJson(QJsonDocument::Compact));
 }
 const QString kAutomate = QStringLiteral("monero.wallet.automate");
+const QString kShare = QStringLiteral("monero.addresses.share");
+// monero.addresses.share's envelope; `effect` fields replace or add to a stagenet request's.
+QString shareParams(const QJsonObject &effect = {}) {
+    QJsonObject e{{"schema", "monero.address.v1"}, {"chain", "monero:76ee3cc98646292206cd3e86f74d88b4"}, {"label", "zXMR redemption 4"}};
+    for (auto it = effect.begin(); it != effect.end(); ++it) e.insert(it.key(), it.value());
+    return QString::fromUtf8(QJsonDocument(QJsonObject{{"purpose", "Be paid back"}, {"effect", e}}).toJson(QJsonDocument::Compact));
+}
 // What monero_wallet_backend answers a grant: the grant it recorded.
 // `expiresAt` 0: it records no end date, as the backend answers (null).
 QString granted(const QString &scope, const QString &module = QStringLiteral("zxmr_module"), const QString &wallet = QStringLiteral("w"),
                 qint64 expiresAt = 0) {
-    return QStringLiteral("{\"ok\":true,\"grant\":{\"wallet\":\"%1\",\"module\":\"%2\",\"scope\":\"%3\",\"grantedAt\":1,\"expiresAt\":%4}}")
+    return QStringLiteral("{\"ok\":true,\"grant\":{\"wallet\":\"%1\",\"module\":\"%2\",\"scope\":\"%3\",\"address\":\"5MAIN\",\"grantedAt\":1,\"expiresAt\":%4}}")
         .arg(wallet, module, scope, expiresAt > 0 ? QString::number(expiresAt) : QStringLiteral("null"));
 }
 // The clock every test reads: 2026-12-20 12:00 UTC. 90 days on is 20 Mar 2027.
@@ -1271,104 +1279,98 @@ private slots:
         QCOMPARE(wallet().count("send_status"), 0);
     }
 
-    // ---- monero.wallet.receive_address ----
+    // ---- monero.addresses.share ----
 
-    // Held on screen until the person picks; a new address is made then, with the label asked for,
-    // and handed over with where it came from.
-    void aReceiveAddressSharesANewAddress() {
+    // Held on screen until the person agrees; a new subaddress is made then, with the label asked for,
+    // and handed over in the profile's receipt, which says nothing else of the wallet.
+    void aShareHandsOverANewSubaddress() {
         start();
         QSignalSpy shown(b, SIGNAL(shareRequested(QString)));
-        b->deliver("d80", "monero.wallet.receive_address", "{\"label\":\"zXMR redemption 4\",\"fresh\":true}", "zxmr_backend");
+        b->deliver("d80", kShare, shareParams(), "zxmr_backend");
         QTRY_COMPARE_WITH_TIMEOUT(shown.count(), 1, 5000);
         const QJsonObject share = parse(b->shareJson());
         QCOMPARE(share.value("request").toString(), QStringLiteral("d80"));
         QCOMPARE(share.value("kind").toString(), QStringLiteral("address"));
         QCOMPARE(share.value("requester").toString(), QStringLiteral("zxmr_backend"));
+        QCOMPARE(share.value("purpose").toString(), QStringLiteral("Be paid back"));
+        QCOMPARE(share.value("network").toString(), QStringLiteral("stagenet"));
         QCOMPARE(share.value("label").toString(), QStringLiteral("zXMR redemption 4"));
-        QCOMPARE(share.value("fresh").toBool(), true);
-        QTest::qWait(500);
+        QTest::qWait(300);
         QVERIFY(intents().responds.isEmpty());
         QCOMPARE(wallet().count("create_subaddress"), 0);
-        QCOMPARE(b->shareAddress("d80", 0), QStringLiteral("a new address was asked for"));
-        wallet().answer("create_subaddress", "{\"ok\":true,\"index\":5,\"address\":\"8NEW\"}");
-        QCOMPARE(b->shareAddress("d80", -1), QString());
+        wallet().answer("create_subaddress", "{\"ok\":true,\"index\":5,\"address\":\"7NEW\"}");
+        QCOMPARE(b->shareAddress("d80"), QString());
         QCOMPARE(wallet().count("create_subaddress"), 1);
-        QCOMPARE(wallet().calls.at(wallet().calls.size() - 2).method, QStringLiteral("create_subaddress"));
         QCOMPARE(b->shareJson(), QString());
         QTRY_COMPARE_WITH_TIMEOUT(intents().responds.size(), 1, 5000);
         const FakeIntents::Respond r = intents().responds.at(0);
         QCOMPARE(r.dispatch, QStringLiteral("d80"));
         QVERIFY(r.ok);
-        QCOMPARE(parse(r.dataJson), (QJsonObject{{"address", "8NEW"}, {"wallet", "w"}, {"network", "stagenet"},
-                                                {"accountIndex", 0}, {"addressIndex", 5}, {"label", "zXMR redemption 4"}}));
-        QCOMPARE(b->shareAddress("d80", -1), QStringLiteral("this request is no longer waiting"));
+        const QString chain = QStringLiteral("monero:76ee3cc98646292206cd3e86f74d88b4");
+        const QString digest = address_share::effectDigest(kShare, parse(shareParams()).value("effect").toObject());
+        QCOMPARE(parse(r.dataJson), (QJsonObject{{"state", "done"}, {"effect", digest}, {"disclosed", QJsonArray()}, {"refs", QJsonArray()},
+                                                {"address", chain + ":7NEW"}, {"fresh", true}, {"uri", "monero:7NEW"}}));
+        QCOMPARE(b->shareAddress("d80"), QStringLiteral("this request is no longer waiting"));
         QCOMPARE(wallet().count("create_subaddress"), 1);
     }
 
-    // Not asked fresh: one of the wallet's own addresses, the primary one included.
-    void aReceiveAddressSharesAnAddressPicked() {
+    // reuse "ask" gets a new one too, and an answer that is the main address is never passed on.
+    void theMainAddressIsNeverShared() {
         start();
-        wallet().answer("receive_info", "{\"ok\":true,\"address\":\"4PRIMARY\",\"subaddresses\":[{\"index\":0,\"address\":\"4PRIMARY\"},"
-                                        "{\"index\":2,\"address\":\"8TWO\",\"label\":\"rent\"}]}");
-        b->deliver("d81", "monero.wallet.receive_address", "{}", "zxmr_backend");
+        b->deliver("d81", kShare, shareParams({{"reuse", "ask"}}), "zxmr_backend");
         QTRY_COMPARE_WITH_TIMEOUT(b->shareJson().isEmpty(), false, 5000);
-        QCOMPARE(b->shareAddress("d81", 7), QStringLiteral("this wallet has no such address"));
-        QCOMPARE(b->shareAddress("d81", 2), QString());
-        QTRY_COMPARE_WITH_TIMEOUT(intents().responds.size(), 1, 5000);
-        const QJsonObject a = parse(intents().responds.at(0).dataJson);
-        QCOMPARE(a.value("address").toString(), QStringLiteral("8TWO"));
-        QCOMPARE(a.value("addressIndex").toInt(), 2);
-        QCOMPARE(a.value("label").toString(), QStringLiteral("rent"));
-        QCOMPARE(wallet().count("create_subaddress"), 0);
-    }
-
-    // Asked for the primary address: only the main one (index 0) is handed over, never a new one or another.
-    void aReceiveAddressAskedForThePrimaryHandsOverTheMainAddressOnly() {
-        start();
-        wallet().answer("receive_info", "{\"ok\":true,\"address\":\"4PRIMARY\",\"subaddresses\":[{\"index\":0,\"address\":\"4PRIMARY\"},"
-                                        "{\"index\":2,\"address\":\"8TWO\",\"label\":\"rent\"}]}");
-        b->deliver("d83", "monero.wallet.receive_address", "{\"label\":\"zXMR reserve\",\"primary\":true}", "zxmr_backend");
-        QTRY_COMPARE_WITH_TIMEOUT(b->shareJson().isEmpty(), false, 5000);
-        const QJsonObject share = parse(b->shareJson());
-        QCOMPARE(share.value("primary").toBool(), true);
-        QCOMPARE(share.value("fresh").toBool(), false);
-        QCOMPARE(b->shareAddress("d83", 2), QStringLiteral("the main address was asked for"));
-        QCOMPARE(b->shareAddress("d83", -1), QStringLiteral("the main address was asked for"));
-        QCOMPARE(wallet().count("create_subaddress"), 0);
+        wallet().answer("create_subaddress", "{\"ok\":true,\"index\":0,\"address\":\"5MAIN\"}");
+        QCOMPARE(b->shareAddress("d81"), QStringLiteral("the wallet backend gave no new address"));
+        QTest::qWait(300);
         QVERIFY(intents().responds.isEmpty());
-        QCOMPARE(b->shareAddress("d83", 0), QString());
-        QTRY_COMPARE_WITH_TIMEOUT(intents().responds.size(), 1, 5000);
-        const QJsonObject a = parse(intents().responds.at(0).dataJson);
-        QCOMPARE(a.value("address").toString(), QStringLiteral("4PRIMARY"));
-        QCOMPARE(a.value("addressIndex").toInt(), 0);
-        QCOMPARE(a.value("accountIndex").toInt(), 0);
-        QCOMPARE(wallet().count("create_subaddress"), 0);
     }
 
-    // Named for a wallet that isn't the one open, or with none open: nothing is handed over, and it waits.
-    void aReceiveAddressWaitsForItsWallet() {
+    // With none open, or one on another network: nothing is made, and it waits.
+    void aShareWaitsForAWalletOnItsNetwork() {
         start();
-        b->deliver("d82", "monero.wallet.receive_address", "{\"wallet\":\"savings\"}", "zxmr_backend");
-        QTRY_COMPARE_WITH_TIMEOUT(parse(b->shareJson()).value("wallet").toString(), QStringLiteral("savings"), 5000);
-        QCOMPARE(b->shareAddress("d82", -1), QStringLiteral("another wallet is open"));
+        b->deliver("d82", kShare, shareParams({{"chain", "monero:regtest"}}), "zxmr_backend");
+        QTRY_COMPARE_WITH_TIMEOUT(parse(b->shareJson()).value("network").toString(), QStringLiteral("regtest"), 5000);
+        QCOMPARE(b->shareAddress("d82"), QStringLiteral("this wallet is on stagenet, and a regtest address was asked for"));
         wallet().answer("wallet_status", kClosed);
-        QCOMPARE(b->shareAddress("d82", -1), QStringLiteral("no wallet is open"));
-        wallet().answer("wallet_status", "{\"ok\":true,\"state\":\"ready\",\"wallet\":\"savings\",\"network\":\"mainnet\"}");
+        QCOMPARE(b->shareAddress("d82"), QStringLiteral("no wallet is open"));
+        // Mainnet shares regtest's genesis block and is still another network.
+        wallet().answer("wallet_status", "{\"ok\":true,\"state\":\"ready\",\"wallet\":\"m\",\"network\":\"mainnet\"}");
+        QCOMPARE(b->shareAddress("d82"), QStringLiteral("this wallet is on mainnet, and a regtest address was asked for"));
+        QCOMPARE(wallet().count("create_subaddress"), 0);
+        wallet().answer("wallet_status", "{\"ok\":true,\"state\":\"ready\",\"wallet\":\"r\",\"network\":\"regtest\"}");
         wallet().answer("create_subaddress", "{\"ok\":true,\"index\":1,\"address\":\"8S\"}");
-        QCOMPARE(b->shareAddress("d82", -1), QString());
+        QCOMPARE(b->shareAddress("d82"), QString());
         QTRY_COMPARE_WITH_TIMEOUT(intents().responds.size(), 1, 5000);
-        const QJsonObject a = parse(intents().responds.at(0).dataJson);
-        QCOMPARE(a.value("wallet").toString(), QStringLiteral("savings"));
-        QCOMPARE(a.value("network").toString(), QStringLiteral("mainnet"));
+        QCOMPARE(parse(intents().responds.at(0).dataJson).value("address").toString(), QStringLiteral("monero:regtest:8S"));
+    }
+
+    // Past expiresAt nothing is made, and it answers cancelled.
+    void anExpiredShareIsCancelled() {
+        start();
+        QJsonObject late = parse(shareParams());
+        late.insert("expiresAt", static_cast<double>(kNow));
+        b->deliver("d88", kShare, QString::fromUtf8(QJsonDocument(late).toJson(QJsonDocument::Compact)), "zxmr_backend");
+        QTRY_COMPARE_WITH_TIMEOUT(intents().responds.size(), 1, 5000);
+        QCOMPARE(intents().responds.at(0).error, QStringLiteral("cancelled"));
+        QCOMPARE(b->shareJson(), QString());
+
+        late.insert("expiresAt", static_cast<double>(kNow + 60));
+        b->deliver("d89", kShare, QString::fromUtf8(QJsonDocument(late).toJson(QJsonDocument::Compact)), "zxmr_backend");
+        QTRY_COMPARE_WITH_TIMEOUT(b->shareJson().isEmpty(), false, 5000);
+        b->setClock([] { return kNow + 61; }, QTimeZone::UTC);
+        QCOMPARE(b->shareAddress("d89"), QStringLiteral("this request has expired"));
+        QTRY_COMPARE_WITH_TIMEOUT(intents().responds.size(), 2, 5000);
+        QCOMPARE(intents().responds.at(1).error, QStringLiteral("cancelled"));
+        QCOMPARE(wallet().count("create_subaddress"), 0);
     }
 
     // A new address the engine couldn't make leaves the request waiting, to try again or decline.
     void aNewAddressThatFailsLeavesTheRequestWaiting() {
         start();
-        b->deliver("d83", "monero.wallet.receive_address", "{}", "zxmr_backend");
+        b->deliver("d83", kShare, shareParams(), "zxmr_backend");
         QTRY_COMPARE_WITH_TIMEOUT(b->shareJson().isEmpty(), false, 5000);
         wallet().answer("create_subaddress", "{\"ok\":false,\"error\":\"the wallet is busy (building a transaction); try again\"}");
-        QCOMPARE(b->shareAddress("d83", -1), QStringLiteral("the wallet is busy (building a transaction); try again"));
+        QCOMPARE(b->shareAddress("d83"), QStringLiteral("the wallet is busy (building a transaction); try again"));
         QVERIFY(!b->shareJson().isEmpty());
         QTest::qWait(300);
         QVERIFY(intents().responds.isEmpty());
@@ -1381,7 +1383,7 @@ private slots:
     // Declining answers it cancelled; a decline for another request leaves it waiting.
     void declingAShareAnswersCancelled() {
         start();
-        b->deliver("d84", "monero.wallet.receive_address", "{}", "zxmr_backend");
+        b->deliver("d84", kShare, shareParams(), "zxmr_backend");
         QTRY_COMPARE_WITH_TIMEOUT(b->shareJson().isEmpty(), false, 5000);
         b->dismissShare("an-earlier-request");
         b->dismissShare("");
@@ -1398,7 +1400,7 @@ private slots:
     // One request to share at a time: a second waits for nobody, and is refused.
     void aSecondShareIsRefusedWhileOneWaits() {
         start();
-        b->deliver("d85", "monero.wallet.receive_address", "{}", "zxmr_backend");
+        b->deliver("d85", kShare, shareParams(), "zxmr_backend");
         b->deliver("d86", "monero.wallet.tx_key", QStringLiteral("{\"txid\":\"%1\"}").arg(QStringLiteral("ab").repeated(32)), "zxmr_backend");
         QTRY_COMPARE_WITH_TIMEOUT(intents().responds.size(), 1, 5000);
         QCOMPARE(intents().responds.at(0).dispatch, QStringLiteral("d86"));
@@ -1408,12 +1410,12 @@ private slots:
 
     void aShareRequestOfTheWrongShapeIsABadRequest() {
         start();
-        const QStringList receive = {"{\"wallet\":5}", "{\"fresh\":\"yes\"}", "{\"primary\":\"yes\"}", "{\"primary\":true,\"fresh\":true}", "{\"label\":7}",
-                                     QStringLiteral("{\"label\":\"%1\"}").arg(QStringLiteral("x").repeated(65)), "{\"label\":\"a\\nb\"}"};
+        // The shape of the old intent's params is not an envelope.
+        const QStringList address = {"{}", "{\"label\":\"x\",\"fresh\":true}", shareParams({{"wallet", "w"}})};
         const QStringList txKey = {"{}", "{\"txid\":\"abc\"}", QStringLiteral("{\"txid\":\"%1\"}").arg(QStringLiteral("zz").repeated(32)),
                                    QStringLiteral("{\"txid\":\"%1\",\"wallet\":[]}").arg(QStringLiteral("ab").repeated(32))};
         int n = 0;
-        for (const QString &p : receive) b->deliver(QStringLiteral("d87-%1").arg(n++), "monero.wallet.receive_address", p, "zxmr_backend");
+        for (const QString &p : address) b->deliver(QStringLiteral("d87-%1").arg(n++), kShare, p, "zxmr_backend");
         for (const QString &p : txKey) b->deliver(QStringLiteral("d87-%1").arg(n++), "monero.wallet.tx_key", p, "zxmr_backend");
         QTRY_COMPARE_WITH_TIMEOUT(intents().responds.size(), n, 5000);
         for (const FakeIntents::Respond &r : intents().responds) QCOMPARE(r.error, QStringLiteral("bad_request"));
@@ -1555,7 +1557,7 @@ private slots:
         QVERIFY(r.ok);
         // The values shown are the values granted are the values answered.
         QCOMPARE(parse(r.dataJson), (QJsonObject{{"wallet", shown.value("wallet")}, {"module", shown.value("module")},
-                                                {"scope", shown.value("scope")}, {"network", "stagenet"}, {"expiresAt", double(kIn90)}}));
+                                                {"scope", shown.value("scope")}, {"network", "stagenet"}, {"address", "5MAIN"}, {"expiresAt", double(kIn90)}}));
         QCOMPARE(b->approveAutomate("a3", "w", "zxmr_module", "duties+payouts", "stagenet", "", "", "days", kIn90Date), QStringLiteral("this request is no longer waiting"));
         QCOMPARE(wallet().count("grant_automation"), 1);
     }
@@ -1568,6 +1570,20 @@ private slots:
         b->deliver("a4", kAutomate, automateParams("w", "zxmr_module", "duties", emoji), "zxmr_backend");
         QTRY_COMPARE_WITH_TIMEOUT(parse(b->automateJson()).value("purpose").toString(), emoji, 5000);
         QVERIFY(intents().responds.isEmpty());
+    }
+
+    // The answer carries the wallet's main address as the grant records it; a grant that names none is
+    // not one to report.
+    void aGrantThatNamesNoMainAddressIsNotReported() {
+        start();
+        wallet().answer("automation_status", statusOf({}));
+        b->deliver("a30", kAutomate, automateParams(), "zxmr_backend");
+        QTRY_COMPARE_WITH_TIMEOUT(b->automateJson().isEmpty(), false, 5000);
+        wallet().answer("grant_automation", granted("duties", "zxmr_module", "w", kIn90).remove("\"address\":\"5MAIN\","));
+        QCOMPARE(b->approveAutomate("a30", "w", "zxmr_module", "duties", "stagenet", "", "", "days", kIn90Date),
+                 QStringLiteral("the wallet backend did not confirm what was shown: check Settings"));
+        QTRY_COMPARE_WITH_TIMEOUT(intents().responds.size(), 1, 5000);
+        QCOMPARE(intents().responds.at(0).error, QStringLiteral("failed"));
     }
 
     // Each of these is a bad request: nothing waits, and nothing is looked up for the person.
@@ -1671,14 +1687,14 @@ private slots:
         b->deliver("a12", kAutomate, automateParams(), "zxmr_backend");
         QTRY_COMPARE_WITH_TIMEOUT(b->automateJson().isEmpty(), false, 5000);
         b->deliver("a13", kAutomate, automateParams("w", "other_module"), "other_backend");
-        b->deliver("a14", "monero.wallet.receive_address", "{}", "zxmr_backend");
+        b->deliver("a14", kShare, shareParams(), "zxmr_backend");
         QTRY_COMPARE_WITH_TIMEOUT(intents().responds.size(), 2, 5000);
         for (const FakeIntents::Respond &r : intents().responds) QCOMPARE(r.error, QStringLiteral("failed"));
         QCOMPARE(parse(b->automateJson()).value("request").toString(), QStringLiteral("a12"));
         QCOMPARE(b->shareJson(), QString());
         // And the other way round.
         b->declineAutomate("a12");
-        b->deliver("a15", "monero.wallet.receive_address", "{}", "zxmr_backend");
+        b->deliver("a15", kShare, shareParams(), "zxmr_backend");
         QTRY_COMPARE_WITH_TIMEOUT(b->shareJson().isEmpty(), false, 5000);
         b->deliver("a16", kAutomate, automateParams(), "zxmr_backend");
         QTRY_COMPARE_WITH_TIMEOUT(intents().responds.size(), 4, 5000);
@@ -1885,7 +1901,7 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(intents().responds.size(), 1, 5000);
         QVERIFY(intents().responds.at(0).ok);
         QCOMPARE(parse(intents().responds.at(0).dataJson),
-                 (QJsonObject{{"wallet", "w"}, {"module", "zxmr_module"}, {"scope", "duties"}, {"network", "stagenet"}, {"expiresAt", double(kIn90)}}));
+                 (QJsonObject{{"wallet", "w"}, {"module", "zxmr_module"}, {"scope", "duties"}, {"network", "stagenet"}, {"address", "5MAIN"}, {"expiresAt", double(kIn90)}}));
     }
 
     // Renewing a grant that has no end date starts at 90 days from now too, and a person may choose no end date
@@ -2102,6 +2118,7 @@ private slots:
         bool finished = false;
         b->_logosCoreSetUnloadFinished_([&finished] { finished = true; });
         wallet().answer("list_wallets", kWallets);
+        wallet().answer("automation_status", statusOf({}));
         b->deliver("a30", kAutomate, automateParams(), "zxmr_backend");
         QTRY_COMPARE_WITH_TIMEOUT(b->automateJson().isEmpty(), false, 5000);
         QCOMPARE(int(b->_logosCoreAboutToUnload_()), int(LogosShutdown::Asynchronous));

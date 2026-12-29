@@ -39,7 +39,7 @@ const QString kUnlock = QStringLiteral("monero.wallet.unlock");
 const QString kManage = QStringLiteral("monero.accounts.manage");
 const QString kSend = QStringLiteral("monero.wallet.send");
 const QString kReview = QStringLiteral("monero.wallet.review_send");
-const QString kReceive = QStringLiteral("monero.wallet.receive_address");
+const QString kShare = QStringLiteral("monero.addresses.share");
 const QString kTxKey = QStringLiteral("monero.wallet.tx_key");
 const QString kAutomate = QStringLiteral("monero.wallet.automate");
 // The typed client of the monero_wallet_backend this app is built against.
@@ -139,7 +139,14 @@ void MoneroWalletUiBackend::onContextReady() {
     QObject::connect(&m_shareExpiry, &QTimer::timeout, [this] {
         const QString dispatch = m_share.dispatch;
         if (dispatch.isEmpty()) return;
-        qInfo().noquote() << "monero_wallet_ui:" << (m_share.kind == AddressShare ? kReceive : kTxKey)
+        // Past the requester's expiresAt, it still waits for an answer: cancelled.
+        if (m_share.address.expiresAt > 0 && nowSecs() >= m_share.address.expiresAt) {
+            qInfo().noquote() << "monero_wallet_ui:" << kShare << "answered cancelled: it expired";
+            emit shareExpired(dispatch);
+            answerShare(false, {}, QStringLiteral("cancelled"));
+            return;
+        }
+        qInfo().noquote() << "monero_wallet_ui:" << (m_share.kind == AddressShare ? kShare : kTxKey)
                           << "dropped: intents_module gave up on it";
         emit shareExpired(dispatch);
         clearShare();
@@ -1036,7 +1043,7 @@ QString MoneroWalletUiBackend::deliver(const QString &dispatch, const QString &i
         take = [this, dispatch, params, requester] { takeSend(dispatch, params, requester); };
     } else if (intent == kReview) {
         take = [this, dispatch, params, requester] { takeReview(dispatch, params, requester); };
-    } else if (intent == kReceive) {
+    } else if (intent == kShare) {
         take = [this, dispatch, params, requester] { takeShare(AddressShare, dispatch, params, requester); };
     } else if (intent == kTxKey) {
         take = [this, dispatch, params, requester] { takeShare(TxKeyShare, dispatch, params, requester); };
@@ -1238,14 +1245,15 @@ void MoneroWalletUiBackend::answerReview() {
         respondIntent(kReview, dispatch, false, {}, st);
 }
 
-// ---- sharing: monero.wallet.receive_address and monero.wallet.tx_key ------------------------------
+// ---- sharing: monero.addresses.share and monero.wallet.tx_key ------------------------------
 // Each hands another module something of the open wallet's, once the person agreed on the share sheet:
-// an address, or the key of a transaction it sent. One waits at a time. With no wallet open, or another
-// than the one named, it waits for the person to open it; intents_module gives up on it after 10 minutes.
+// a new subaddress (src/address_share.h), or the key of a transaction it sent. One waits at a time. With
+// no wallet open, or not the one the request is for, it waits for the person to open it; intents_module
+// gives up on it after 10 minutes.
 
 void MoneroWalletUiBackend::takeShare(ShareKind kind, const QString &dispatch, const QJsonObject &params,
                                       const QString &requester) {
-    const QString intent = kind == AddressShare ? kReceive : kTxKey;
+    const QString intent = kind == AddressShare ? kShare : kTxKey;
     auto refuse = [&](const char *why) {
         qInfo().noquote() << "monero_wallet_ui:" << intent << "for" << requester << "is a bad request:" << why;
         respondIntent(intent, dispatch, false, {}, QStringLiteral("bad_request"));
@@ -1256,29 +1264,21 @@ void MoneroWalletUiBackend::takeShare(ShareKind kind, const QString &dispatch, c
     share.kind = kind;
     share.dispatch = dispatch;
     share.requester = requester;
-    // Every one optional but the txid; "" names no wallet, as one left out.
-    if (params.contains("wallet")) {
-        if (!params.value("wallet").isString()) return refuse("wallet is not a string");
-        share.wallet = params.value("wallet").toString().trimmed();
-        if (share.wallet.size() > 256 || share.wallet.contains(control)) return refuse("wallet");
-    }
     if (kind == AddressShare) {
-        if (params.contains("label")) {
-            if (!params.value("label").isString()) return refuse("label is not a string");
-            share.label = params.value("label").toString().trimmed();
-            if (share.label.size() > 64 || share.label.contains(control)) return refuse("label");
+        QString why;
+        const QString error = address_share::read(params, nowSecs(), &share.address, &why);
+        if (!error.isEmpty()) {
+            qInfo().noquote() << "monero_wallet_ui:" << intent << "for" << requester << "answered" << error << "-" << why;
+            respondIntent(intent, dispatch, false, {}, error);
+            return;
         }
-        if (params.contains("fresh")) {
-            if (!params.value("fresh").isBool()) return refuse("fresh is not a bool");
-            share.fresh = params.value("fresh").toBool();
-        }
-        if (params.contains("primary")) {
-            if (!params.value("primary").isBool()) return refuse("primary is not a bool");
-            share.primary = params.value("primary").toBool();
-        }
-        // A new address is never the main one.
-        if (share.primary && share.fresh) return refuse("primary and fresh together");
     } else {
+        // Optional; "" names no wallet, as one left out.
+        if (params.contains("wallet")) {
+            if (!params.value("wallet").isString()) return refuse("wallet is not a string");
+            share.wallet = params.value("wallet").toString().trimmed();
+            if (share.wallet.size() > 256 || share.wallet.contains(control)) return refuse("wallet");
+        }
         share.txid = params.value("txid").isString() ? params.value("txid").toString().trimmed().toLower() : QString();
         if (!txidHex.match(share.txid).hasMatch()) return refuse("txid is not 64 hex characters");
         if constexpr (!canRevealTxKey<WalletBackendClient>) {
@@ -1292,58 +1292,59 @@ void MoneroWalletUiBackend::takeShare(ShareKind kind, const QString &dispatch, c
         return;
     }
     m_share = share;
-    setShareJson(compact(QJsonObject{{"request", dispatch}, {"kind", kind == AddressShare ? "address" : "txKey"},
-                                     {"requester", requester}, {"wallet", share.wallet}, {"label", share.label},
-                                     {"fresh", share.fresh}, {"primary", share.primary}, {"txid", share.txid}}));
-    m_shareExpiry.start(int(UnlockBook::kBrokerDeadlineMs));
+    QJsonObject shown{{"request", dispatch}, {"kind", kind == AddressShare ? "address" : "txKey"}, {"requester", requester}};
+    qint64 wait = UnlockBook::kBrokerDeadlineMs;
+    if (kind == AddressShare) {
+        const address_share::Request &r = m_share.address;
+        shown.insert("purpose", r.purpose);
+        shown.insert("network", r.network);
+        shown.insert("label", r.label);
+        shown.insert("amountXmr", r.amount.isEmpty() ? QString() : address_share::xmrOf(r.amount));
+        shown.insert("claims", QJsonArray::fromStringList(r.claims));
+        if (r.expiresAt > 0) wait = qBound<qint64>(0, (r.expiresAt - nowSecs()) * 1000, wait);
+    } else {
+        shown.insert("wallet", share.wallet);
+        shown.insert("txid", share.txid);
+    }
+    setShareJson(compact(shown));
+    m_shareExpiry.start(int(wait));
     qInfo().noquote() << "monero_wallet_ui:" << intent << "for" << requester << "is on screen";
     emit shareRequested(dispatch);
 }
 
-QString MoneroWalletUiBackend::shareAddress(QString request, int index) {
+// Always a new subaddress of account 0, made now: never the main address, never one used before.
+QString MoneroWalletUiBackend::shareAddress(QString request) {
     if (closing("sharing an address")) return QStringLiteral("the app is closing");
     const QString gone = QStringLiteral("this request is no longer waiting");
     if (request.isEmpty() || request != m_share.dispatch || m_share.kind != AddressShare) return gone;
-    if (m_share.fresh && index >= 0) return QStringLiteral("a new address was asked for");
-    if (m_share.primary && index != 0) return QStringLiteral("the main address was asked for");
     loadStatus();
     if (m_unloading) return QStringLiteral("the app is closing");
     if (request != m_share.dispatch) return gone;
     const QJsonObject st = parse(statusJson());
     const QString state = st.value("state").toString();
     if (state != QLatin1String("ready") && state != QLatin1String("syncing")) return QStringLiteral("no wallet is open");
-    const QString wallet = st.value("wallet").toString();
-    if (!m_share.wallet.isEmpty() && wallet != m_share.wallet) return QStringLiteral("another wallet is open");
-    QString address, label;
-    int at = index;
-    if (index < 0) {
-        const QString r = modules().monero_wallet_backend.create_subaddress(0, m_share.label);
-        if (m_unloading) return QStringLiteral("the app is closing");
-        const QJsonObject o = parse(r);
-        if (!o.value("ok").toBool()) {
-            const QString e = o.value("error").toString();
-            return e.isEmpty() ? QStringLiteral("the wallet backend did not answer") : e;
-        }
-        address = o.value("address").toString();
-        at = o.value("index").toInt(-1);
-        label = m_share.label;
-        loadReceive();  // the new address in Receive's list
-    } else {
-        const QJsonObject rc = parse(modules().monero_wallet_backend.receive_info(0));
-        if (m_unloading) return QStringLiteral("the app is closing");
-        if (!rc.value("ok").toBool()) return QStringLiteral("the wallet backend did not answer");
-        for (const QJsonValue &v : rc.value("subaddresses").toArray()) {
-            const QJsonObject a = v.toObject();
-            if (a.value("index").toInt(-1) == index) { address = a.value("address").toString(); label = a.value("label").toString(); }
-        }
-        if (address.isEmpty() && index == 0) address = rc.value("address").toString();
-        if (address.isEmpty()) return QStringLiteral("this wallet has no such address");
+    const QString network = st.value("network").toString();
+    if (network != m_share.address.network)
+        return QStringLiteral("this wallet is on %1, and a %2 address was asked for").arg(network, m_share.address.network);
+    if (m_share.address.expiresAt > 0 && nowSecs() >= m_share.address.expiresAt) {
+        answerShare(false, {}, QStringLiteral("cancelled"));
+        return QStringLiteral("this request has expired");
     }
+    const address_share::Request asked = m_share.address;
+    const QString r = modules().monero_wallet_backend.create_subaddress(0, asked.label);
+    if (m_unloading) return QStringLiteral("the app is closing");
+    const QJsonObject o = parse(r);
+    if (!o.value("ok").toBool()) {
+        const QString e = o.value("error").toString();
+        return e.isEmpty() ? QStringLiteral("the wallet backend did not answer") : e;
+    }
+    loadReceive();  // the new address in Receive's list
     if (request != m_share.dispatch) return gone;
-    if (address.isEmpty() || at < 0) return QStringLiteral("the wallet backend gave no address");
-    qInfo().noquote() << "monero_wallet_ui: monero.wallet.receive_address answered with address" << at << "of account 0";
-    answerShare(true, QJsonObject{{"address", address}, {"wallet", wallet}, {"network", st.value("network").toString()},
-                                  {"accountIndex", 0}, {"addressIndex", at}, {"label", label}}, {});
+    const QString address = o.value("address").toString();
+    // Index 0 is the main address, which is never handed out here.
+    if (address.isEmpty() || o.value("index").toInt(-1) < 1) return QStringLiteral("the wallet backend gave no new address");
+    qInfo().noquote() << "monero_wallet_ui: monero.addresses.share answered with a new subaddress";
+    answerShare(true, address_share::receipt(asked, address), {});
     return {};
 }
 
@@ -1390,13 +1391,13 @@ QString MoneroWalletUiBackend::shareTxKey(QString request, QString password) {
 
 void MoneroWalletUiBackend::dismissShare(QString request) {
     if (request.isEmpty() || request != m_share.dispatch) return;
-    qInfo().noquote() << "monero_wallet_ui:" << (m_share.kind == AddressShare ? kReceive : kTxKey) << "declined";
+    qInfo().noquote() << "monero_wallet_ui:" << (m_share.kind == AddressShare ? kShare : kTxKey) << "declined";
     answerShare(false, {}, QStringLiteral("cancelled"));
 }
 
 void MoneroWalletUiBackend::answerShare(bool ok, const QJsonObject &data, const QString &error) {
     const QString dispatch = m_share.dispatch;
-    const QString intent = m_share.kind == AddressShare ? kReceive : kTxKey;
+    const QString intent = m_share.kind == AddressShare ? kShare : kTxKey;
     if (dispatch.isEmpty()) return;
     clearShare();
     respondIntent(intent, dispatch, ok, ok ? compact(data) : QString(), error);
@@ -1588,13 +1589,15 @@ QString MoneroWalletUiBackend::approveAutomate(QString request, QString wallet, 
     // The answer says what the backend recorded; only that exactly is reported as granted.
     const QJsonObject granted = g.value("grant").toObject();
     const qint64 recorded = qint64(granted.value("expiresAt").toDouble(0));
-    if (granted.value("wallet").toString() != m_automate.wallet || granted.value("module").toString() != m_automate.module
+    // The grant records the wallet's main address, read from the engine: the requester is told it.
+    const QString mainAddress = granted.value("address").toString();
+    if (mainAddress.isEmpty() || granted.value("wallet").toString() != m_automate.wallet || granted.value("module").toString() != m_automate.module
         || granted.value("scope").toString() != m_automate.scope || recorded != until) {
         loadAutomation();
         return end_(QStringLiteral("failed"), QStringLiteral("the wallet backend did not confirm what was shown: check Settings"));
     }
     const QJsonObject done{{"wallet", m_automate.wallet}, {"module", m_automate.module}, {"scope", m_automate.scope},
-                           {"network", openNetwork}, {"expiresAt", until > 0 ? QJsonValue(until) : QJsonValue(QJsonValue::Null)}};
+                           {"network", openNetwork}, {"address", mainAddress}, {"expiresAt", until > 0 ? QJsonValue(until) : QJsonValue(QJsonValue::Null)}};
     qInfo().noquote() << "monero_wallet_ui: automation granted to" << m_automate.module << "on" << m_automate.wallet
                       << "(" + m_automate.scope + ")" << (until > 0 ? "until " + access_end::dateText(until, tz) : QStringLiteral("with no end date"));
     loadAutomation();
@@ -1862,7 +1865,7 @@ LogosShutdown MoneroWalletUiBackend::aboutToUnload() {
     setUnlockWallet({});
     // A share on screen was never agreed to.
     if (!m_share.dispatch.isEmpty()) {
-        qInfo().noquote() << "monero_wallet_ui:" << (m_share.kind == AddressShare ? kReceive : kTxKey) << "answered cancelled as the app closes";
+        qInfo().noquote() << "monero_wallet_ui:" << (m_share.kind == AddressShare ? kShare : kTxKey) << "answered cancelled as the app closes";
         answerShare(false, {}, QStringLiteral("cancelled"));
     }
     m_shareExpiry.stop();

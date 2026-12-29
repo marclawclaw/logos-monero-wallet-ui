@@ -187,18 +187,19 @@ test("intents: monero.wallet.automate with a module that isn't a module name, or
     throw new Error("the backend did not say it refused the request");
 });
 
-test("intents: monero.wallet.receive_address waits for a wallet, and Decline answers cancelled", async (app) => {
-  await ask(app, "monero.wallet.receive_address", { label: "zXMR redemption 1", fresh: true });
+test("intents: monero.addresses.share waits for a wallet, and Decline answers cancelled", async (app) => {
+  await ask(app, "monero.addresses.share", { purpose: "Be paid back",
+    effect: { schema: "monero.address.v1", chain: "monero:76ee3cc98646292206cd3e86f74d88b4", label: "zXMR redemption 1" } });
   await app.waitFor(async () => {
     const s = JSON.parse(await wallet(app,
-      `JSON.stringify({ kind: root.backendShare.kind, label: root.backendShare.label, fresh: root.backendShare.fresh })`));
-    if (s.kind !== "address" || s.label !== "zXMR redemption 1" || s.fresh !== true) throw new Error(JSON.stringify(s));
+      `JSON.stringify({ kind: root.backendShare.kind, label: root.backendShare.label, network: root.backendShare.network })`));
+    if (s.kind !== "address" || s.label !== "zXMR redemption 1" || s.network !== "stagenet") throw new Error(JSON.stringify(s));
   }, { timeout: 20000, interval: 250, description: "the backend to hold the request" });
   if (await evalOn(app, "shareWaitsNotice", "visible") !== true) throw new Error("the Wallets screen doesn't say it waits");
   if (await probe(app, "backend.outcome") !== "waiting") throw new Error("answered before the person decided");
   await showApp(app, APP);
   await press(app, "shareWaitsDecline");
-  const outcome = await answer(app, "monero.wallet.receive_address");
+  const outcome = await answer(app, "monero.addresses.share");
   if (outcome !== "error: cancelled") throw new Error(`the probe got ${outcome}`);
   if (await wallet(app, "root.shareRequest") !== "") throw new Error("still on screen");
 });

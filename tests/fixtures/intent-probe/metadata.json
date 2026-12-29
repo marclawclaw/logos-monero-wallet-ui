@@ -19,7 +19,7 @@
     { "intent": "monero.wallet.unlock" },
     { "intent": "monero.wallet.send" },
     { "intent": "monero.wallet.review_send" },
-    { "intent": "monero.wallet.receive_address" },
+    { "intent": "monero.addresses.share" },
     { "intent": "monero.wallet.tx_key" },
     { "intent": "monero.wallet.automate" }
   ],

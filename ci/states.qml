@@ -132,14 +132,14 @@ Item {
             if (request === unlockRequest) { unlockWallet = ""; unlockRequest = "" }
         }
         function takeSendFill() { note("takeSendFill", []); sendFillJson = "" }
-        // A request to share (monero.wallet.receive_address, monero.wallet.tx_key), as the backend holds
+        // A request to share (monero.addresses.share, monero.wallet.tx_key), as the backend holds
         // it. Sharing answers it, and it goes, unless `shareReply` says why not.
         property string shareJson: ""
         signal shareRequested(string request)
         signal shareExpired(string request)
         property string shareReply: ""
-        function shareAddress(request, index) {
-            note("shareAddress", [request, index])
+        function shareAddress(request) {
+            note("shareAddress", [request])
             if (shareReply === "") shareJson = ""
             return shareReply
         }
@@ -259,7 +259,8 @@ Item {
     readonly property string payTo: "5" + "A".repeat(94)
     property string walletsBefore: "[]"
     function shareAsk(o) {
-        var r = { request: "r1", kind: "address", requester: "zxmr_backend", wallet: "", label: "", fresh: false, txid: "" }
+        var r = { request: "r1", kind: "address", requester: "zxmr_backend", purpose: "Be paid back", network: "stagenet", label: "",
+                  amountXmr: "", claims: [], txid: "" }
         for (var k in o) r[k] = o[k]
         fake.shareJson = JSON.stringify(r)
         fake.shareRequested(r.request)
@@ -1158,49 +1159,39 @@ Item {
                    [true, "It goes out as 2 transactions.", false])
             fake.dismissSend()
         },
-        // ---- monero.wallet.receive_address: the share sheet, as the backend holds the request ----
+        // ---- monero.addresses.share: the share sheet, as the backend holds the request ----
         function (v) {
             fake.receiveJson = JSON.stringify({ address: scene.payTo, subaddresses: [{ index: 0, address: scene.payTo },
                 { index: 2, address: "8" + "C".repeat(94), label: "Alice, for the rent" }] })
-            scene.shareAsk({ request: "r1", label: "zXMR redemption 4" })
+            scene.shareAsk({ request: "r1", label: "zXMR redemption 4", amountXmr: "0.5", claims: ["Agreed by a group, 2 of 3"] })
         },
         function (v) {
             expect("an address asked for: the share sheet", [prop("shareSheet", "opened"), prop("shareSheet", "title")], [true, "Share an address"])
-            expect("...saying who asks, and for what", [prop("shareAskedLine", "text"), prop("shareLabelLine", "text"), prop("shareWalletLine", "text")],
-                   ["zxmr_backend asks for an address to be paid to.", "For: zXMR redemption 4", "From w · stagenet"])
-            expect("...a new address first, then the wallet's", [prop("sharePick_-1", "checked"), prop("sharePick_0", "checked"), prop("sharePick_2", "checked")],
-                   [true, false, false])
-            expect("...no password asked", shown("sharePasswordField"), false)
-            click("sharePick_2")
-        },
-        function (v) {
-            expect("picking an address checks it", [v.sharePick, prop("sharePick_2", "checked"), prop("sharePick_-1", "checked")], [2, true, false])
+            expect("...saying who asks, and what for, in its words", [prop("shareAskedLine", "text"), prop("sharePurposeLine", "text"), prop("shareWalletLine", "text")],
+                   ["zxmr_backend asks for an address to be paid to.", "It says this is for: Be paid back", "From w · stagenet"])
+            expect("...with the label, the amount and what else it says", [prop("shareLabelLine", "text"), prop("shareAmountLine", "text"), prop("shareClaim0", "text")],
+                   ["Label: zXMR redemption 4", "Amount asked to be paid: 0.5 XMR", "Agreed by a group, 2 of 3"])
+            expect("...no address to choose, no password", [shown("sharePick_0") === true, shown("sharePick_-1") === true, shown("sharePasswordField")],
+                   [false, false, false])
             click("shareButton")
         },
         function (v) {},
         function (v) {
-            expect("Share hands the backend the address picked", fake.last("shareAddress"), ["shareAddress", "r1", 2])
+            expect("Share asks the backend for a new address", fake.last("shareAddress"), ["shareAddress", "r1"])
             expect("...answered: the sheet goes, declining nothing", [prop("shareSheet", "visible"), fake.count("dismissShare")], [false, 0])
-            scene.shareAsk({ request: "r2", fresh: true })
+            scene.shareAsk({ request: "r2", network: "regtest" })
         },
         function (v) {
-            expect("a new address asked for: no other choice", [prop("sharePick_-1", "checked"), shown("sharePick_0") === true], [true, false])
+            expect("another network's address asked for: said, Share greyed, Close offered",
+                   [shown("shareOtherNetworkLine"), shown("shareButton"), prop("shareButton", "enabled"), shown("shareCloseWalletButton")],
+                   [true, true, false, true])
+            expect("...in words", prop("shareOtherNetworkLine", "text"),
+                   "It asks for a regtest address, and this wallet is on stagenet. Close this one to open a regtest wallet, or decline.")
             click("shareDeclineButton")
         },
         function (v) {},
         function (v) {
             expect("Decline answers it", [fake.last("dismissShare"), prop("shareSheet", "visible")], [["dismissShare", "r2"], false])
-            scene.shareAsk({ request: "r2b", label: "zXMR reserve", primary: true })
-        },
-        function (v) {
-            expect("the main address asked for: it alone, chosen", [prop("sharePick_0", "checked"), shown("sharePick_-1") === true, shown("sharePick_2") === true],
-                   [true, false, false])
-            expect("...saying it is the only choice", prop("shareSheet", "opened"), true)
-            click("shareButton")
-        },
-        function (v) {},
-        function (v) {
-            expect("Share hands the backend the main address", fake.last("shareAddress"), ["shareAddress", "r2b", 0])
             fake.historyJson = JSON.stringify({ rows: [{ direction: "out", amount: "250000000000", amountXmr: "0.250000000000", feeXmr: "0.00003",
                                                          timestamp: 1764720000, confirmations: 3, txid: "ab".repeat(32) }] })
             scene.shareAsk({ request: "r3", kind: "txKey", txid: "ab".repeat(32) })

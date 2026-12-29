@@ -61,9 +61,9 @@ decimal places (`"0.0005"`), never floats. Addresses are checked against the ope
 | `monero.accounts.manage` | `{}`, hand-off | `{}` on arrival | – (the app comes forward) |
 | `monero.wallet.send` | `{ address, amount }`, hand-off | `{}` on arrival | Review, then Send, in the Send tab; nothing comes back |
 | `monero.wallet.review_send` | `{ requestId, exactAmount? }` | `{ requestId, txids }` once broadcast | Send or Cancel on the review sheet |
-| `monero.wallet.receive_address` | `{ wallet?, label?, fresh?, primary? }` | `{ address, wallet, network, accountIndex, addressIndex, label }` | which address, and Share, on the share sheet |
+| `monero.addresses.share` | `{ purpose, effect, ... }` (the envelope) | `{ state, effect, disclosed, refs, address, fresh, uri }` | Share or Decline, on the share sheet |
 | `monero.wallet.tx_key` | `{ txid, wallet? }` | `{ txid, txKey, wallet }` | the password, and Share, on the share sheet |
-| `monero.wallet.automate` | `{ wallet, module, scope, purpose? }` | `{ wallet, module, scope, network, expiresAt }` | the review, how long (90 days or no end date), and Allow or Decline, on the review sheet (the wallet's password first if it is closed) |
+| `monero.wallet.automate` | `{ wallet, module, scope, purpose? }` | `{ wallet, module, scope, network, address, expiresAt }` | the review, how long (90 days or no end date), and Allow or Decline, on the review sheet (the wallet's password first if it is closed) |
 
 ### `monero.wallet.unlock { wallet }`
 
@@ -138,27 +138,37 @@ never confirms: the person does, here.
   record (`send_status.requester`); a backend too old to record it reports none, and the sheet says only
   which app sent it here.
 
-### `monero.wallet.receive_address { wallet?, label?, fresh? }`
+### `monero.addresses.share { purpose, effect, ... }`
 
-Asks the person for an address to be paid to, in account 0 (the account this app shows). The share sheet
-says which app asks, which wallet and network, and lets the person pick **a new address** (first, and
-chosen by default) or one the wallet already has, then **Share address** or **Decline**.
+Asks the person for an address to be paid to: the `monero.addresses.share` intent of the Monero wallet
+profile of LIP 601 ([logos-co/logos-lips#601](https://github.com/logos-co/logos-lips/pull/601), read at
+`2477e2bd`), on its action envelope. **The answer is always a new subaddress**, made when the person presses
+Share: never the main address, never one already used. The share sheet shows who asks (as Logos reports it),
+the purpose and anything else the requester says, labelled as its words, then **Share address** or
+**Decline**. No address is picked and no wallet is opened for the person.
 
-- `wallet` (string, optional): only that wallet's address will do. "" is the same as leaving it out.
-- `label` (string, optional, at most 64 characters, no control characters): what the address is for. The
-  sheet shows it, and a new address is labelled with it in the wallet.
-- `fresh` (bool, optional): `true` offers only a new address, made when the person shares.
-- `primary` (bool, optional): `true` offers only the wallet's main address (`addressIndex` 0), the one its keys
-  sign for: no new address, no subaddress. Not together with `fresh` (**bad_request**). For zXMR's reserve.
-- **ok** `{ address, wallet, network, accountIndex: 0, addressIndex, label }`: `address` the Monero address
-  (a subaddress, or the primary address for `addressIndex` 0), `wallet` and `network` where it belongs
-  (check the network against yours), `label` its label (may be "").
-- **cancelled**: the person declined (on the sheet, or on the Wallets screen while it waits), or the app closed.
-- **bad_request**: a param of the wrong type, a label too long or with control characters.
-- **failed**: another request to share waits on screen (one at a time, this kind or `tx_key`).
-- **Waiting**: with no wallet open, the Wallets screen says an address was asked for, with Decline; named
-  for a wallet, its open sheet comes up once. With another wallet open, the sheet says so and offers to
-  close it. If making a new address fails, the sheet says why and keeps the request, to try again or decline.
+- `purpose` (string, required): one line of 1 to 256 characters, no control or invisible characters.
+- `effect` (object, required): `{ schema: "monero.address.v1", chain, account?, label?, amount?, reuse? }`.
+  - `chain`: `monero:` and the first 32 hex characters of the genesis block hash (mainnet
+    `418015bb9ae982a1975da7d79277c270`, testnet `48ca7cd3c8de5b6a4d53d2861fbdaedc`, stagenet
+    `76ee3cc98646292206cd3e86f74d88b4`), or **`monero:regtest`**. Regtest starts from mainnet's genesis
+    block, so by the hash rule it could not be told from mainnet; it is named apart.
+  - `account`: only 0, the account this app shows. `label`: at most 64 bytes, the new address's label.
+    `amount`: decimal piconero, put in `uri`. `reuse`: `never` (default) or `ask`; a new address either way.
+- `manifest`, `agreement`, `provenance`: shown as the requester's claims. `expect.effect` is checked;
+  `expect.materialization` is refused (an address share has none). `exact` changes nothing. `refs` (at most 8
+  of 128 characters) are returned in the answer and kept nowhere else. `expiresAt`: after it, `cancelled`.
+  `legs`: one address a request, so a non-empty list is `failed`.
+- **ok** `{ state: "done", effect, disclosed: [], refs, address, fresh: true, uri }`: `effect` the effect
+  digest (SHA-256 over the dCBOR of the intent and effect), `address` as CAIP-10 (`<chain>:<address>`),
+  `uri` `monero:<address>` with `?tx_amount=` when an amount was given. Nothing else of the wallet is said.
+  `disclosed` is empty: making a subaddress is local to the wallet.
+- **cancelled**: declined, expired, or the app closed. **bad_request**: malformed, an unknown effect field,
+  or `expect` that does not match. **failed**: a chain or account this wallet does not serve, `legs`, or
+  another request to share waits (one at a time, this kind or `tx_key`).
+- **Waiting**: with no wallet open, the Wallets screen says an address was asked for, with Decline. With a
+  wallet of another network open, the sheet says so, greys **Share address** and offers to close it. If
+  making the address fails, the sheet says why and keeps the request.
 
 ### `monero.wallet.tx_key { txid, wallet? }`
 
@@ -179,7 +189,7 @@ sheet says so, names the transaction (with its amount and date from Activity), a
   that built them); or **this app's `monero_wallet_backend` can't reveal transaction keys yet** (see
   "Needs from the backend": until then every `tx_key` is answered `failed` at once).
 - A wrong password, or a wallet busy building a transaction, leaves the sheet up, saying so, to try again.
-  Waiting works as for `receive_address`.
+  Waiting works as for `addresses.share`.
 
 **Why a separate intent, not a key returned by `review_send`.** The key needs the password, which this
 app holds for no longer than a call (the engine re-checks it for every secret, as for the seed and the
@@ -251,9 +261,11 @@ remove it."). Nothing is granted before that press.
   differs from what is granted, and a prompt that says what the requester receives.
 - Not a hand-off: it is answered when the person has decided, not on arrival.
 
-A requester's flow, for zXMR: choose the reserve wallet (`monero.wallet.receive_address { primary: true }` gives
-its `wallet`), raise `monero.wallet.automate { wallet, module: "zxmr_module", scope, purpose }`, and on `ok`
-use `monero_wallet_backend`'s automation calls as `module`. On `cancelled`, do not ask again unprompted.
+A requester's flow, for zXMR: let the person choose the reserve wallet by name, raise
+`monero.wallet.automate { wallet, module: "zxmr_module", scope, purpose }`, and on `ok` use
+`monero_wallet_backend`'s automation calls as `module`. The answer's `address` is the wallet's main address
+(account 0, index 0), where Monero also returns its change: **only this intent hands it out**, and the review
+sheet says the requester will be given it. On `cancelled`, do not ask again unprompted.
 
 ### For zXMR: pay and prove a deposit, choose a payout address, choose a reserve account
 
@@ -274,15 +286,14 @@ must be the one that hands it over):
 6. Prove it with `txid` and `txKey` once it is deep enough: `zxmr_module.prove_deposit(deposit, txid,
    reserve, tx_key, "")`, the password left empty. No wallet password crosses zXMR.
 
-Choose a reserve account (an operator's vault): raise `monero.wallet.receive_address { label: "zXMR reserve",
-primary: true }` → ok `{ address, wallet, network, addressIndex: 0, … }`; the reserve is that wallet's main address,
-and `wallet` names the wallet to grant automation on.
+Choose a reserve account (an operator's vault): the person picks the wallet by name, then
+`monero.wallet.automate` (above) answers its main `address`.
 
 Choose a payout address:
 
-1. Raise `monero.wallet.receive_address { label: "zXMR redemption", fresh: true }` → ok
-   `{ address, wallet, network, … }`.
-2. Check `network` against the market's network, then use `address` in the redemption.
+1. Raise `monero.addresses.share { purpose, effect: { schema: "monero.address.v1", chain, label:
+   "zXMR redemption" } }` → ok `{ state, effect, address, uri, ... }`.
+2. Check `effect` is the digest of what was asked and `address` is on that chain, then use it.
 
 ### What this app uses
 
