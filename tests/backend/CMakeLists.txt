@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(monero_wallet_ui_backend_test LANGUAGES CXX)
+project(phi_monero_wallet_ui_backend_test LANGUAGES CXX)
 
 # The backend's own source, compiled against fakes/logos_sdk.h instead of the typed clients the
 # builder generates: its slots, and its deliveries, run here end to end, answered by the test.

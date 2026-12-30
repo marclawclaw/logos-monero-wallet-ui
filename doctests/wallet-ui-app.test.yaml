@@ -1,4 +1,4 @@
-name: monero_wallet_ui — create a stagenet wallet and receive into it, in one app
+name: phi_monero_wallet_ui — create a stagenet wallet and receive into it, in one app
 project_name: logos-monero-wallet-ui
 
 # Every build is a flake URL rather than `path:..`: the harness runs each step in a throwaway
@@ -51,7 +51,7 @@ sections:
           mkdir -p tree/modules
           cp -rL result-*/modules/* tree/modules/
           chmod -R u+w tree
-        expect_contains: ["monero_wallet_ui", "monero_wallet_backend", "monero_wallet_core_module"]
+        expect_contains: ["phi_monero_wallet_ui", "phi_monero_wallet_backend", "phi_monero_wallet_core_module"]
 
   - title: "Drive the wallet"
     steps:

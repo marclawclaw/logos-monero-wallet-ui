@@ -172,7 +172,7 @@ private:
     // Cancels a send nobody can confirm any more, then answers the review that showed it, if any.
     void cancelUndecided(const QString &id, const QString &review);
 
-    // A call to monero_wallet_backend spins the event loop until it answers, so a tick, an event or
+    // A call to phi_monero_wallet_backend spins the event loop until it answers, so a tick, an event or
     // the view can start the same read inside it, and the older reply returns last. Only the newest
     // read of a kind applies; readsChanged() drops every read out, once a switch or a save changed
     // what it reads.
@@ -186,7 +186,7 @@ private:
     bool m_ticking = false;
     bool m_jobReading = false;
     bool m_sendReading = false;
-    // Each settle's number in lastJobJson: job ids start over with monero_wallet_backend.
+    // Each settle's number in lastJobJson: job ids start over with phi_monero_wallet_backend.
     qint64 m_settles = 0;
 
     QTimer m_readPoll;
@@ -235,7 +235,7 @@ private:
     QJsonObject m_automationRaw;
     std::function<qint64()> m_clock;
     QTimeZone m_zone;
-    // An approved grant is out at monero_wallet_backend.
+    // An approved grant is out at phi_monero_wallet_backend.
     bool m_granting = false;
     // aboutToUnload ran: nothing new starts, and a delivery is answered cancelled. Once the unload is
     // done (unloadFinished() called once, or Synchronous returned), a delivery is refused.
@@ -243,7 +243,7 @@ private:
     bool m_unloadFinished = false;
     // What an unload waits for: each delivery deliver() took, until its answer's call has answered or
     // it is dropped unanswered; and the calls out that would leave work behind in intents_module or
-    // monero_wallet_backend: an ask's request, a withdrawal, the unload's cancel or read of a send.
+    // phi_monero_wallet_backend: an ask's request, a withdrawal, the unload's cancel or read of a send.
     QSet<QString> m_held;
     int m_callsOut = 0;
     void callBack() { --m_callsOut; finishUnload(); }

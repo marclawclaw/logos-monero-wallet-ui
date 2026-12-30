@@ -2,7 +2,7 @@
 
 - Status: Accepted (testnet only); amended 2026-12-20 (one choice on the sheet: how long; see "Amendment: access ends")
 - Date: 2026-12-19
-- Scope: `monero_wallet_ui` (QML, backend, `metadata.json`); uses `grant_automation` / `automation_status` of marclawclaw's `monero_wallet_backend` (branch `automation`, `docs/automation.md`)
+- Scope: `phi_monero_wallet_ui` (QML, backend, `metadata.json`); uses `grant_automation` / `automation_status` of marclawclaw's `phi_monero_wallet_backend` (branch `automation`, `docs/automation.md`)
 
 ## Context
 

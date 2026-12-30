@@ -23,7 +23,7 @@ Item {
 
     Rectangle { anchors.fill: parent; color: Theme.palette.background }
 
-    readonly property var backend: logos.module("monero_wallet_ui")
+    readonly property var backend: logos.module("phi_monero_wallet_ui")
     property bool ready: false
 
     // The wallet a card or another app named; "" when the Open dialog asks for a name too.
@@ -174,7 +174,7 @@ Item {
     }
 
     // ---- automation (testnet only): a module using ONE wallet, while it is open, with no one confirming ----
-    // monero_wallet_backend's grants. A wallet with one is HOT: badged on its card, in the title and
+    // phi_monero_wallet_backend's grants. A wallet with one is HOT: badged on its card, in the title and
     // under it on every tab while open, each with Revoke. Granted only on the wallet the person unlocked.
     readonly property var automation: ready ? j(backend.automationJson, "{}") : ({})
     readonly property bool automationSupported: automation.supported === true
@@ -410,10 +410,10 @@ Item {
     Connections {
         target: logos
         function onViewModuleReadyChanged(moduleName, isReady) {
-            if (moduleName === "monero_wallet_ui") root.ready = isReady && root.backend !== null
+            if (moduleName === "phi_monero_wallet_ui") root.ready = isReady && root.backend !== null
         }
     }
-    Component.onCompleted: root.ready = root.backend !== null && logos.isViewModuleReady("monero_wallet_ui")
+    Component.onCompleted: root.ready = root.backend !== null && logos.isViewModuleReady("phi_monero_wallet_ui")
     Connections {
         target: root.ready ? root.backend : null
         function onUnlockRequested(wallet, request) { root.backendUnlockRequest = request; root.openWalletNamed(wallet) }
@@ -1042,7 +1042,7 @@ Item {
     function isSelfSend(r) { return !!r && r.direction === "out" && r.amount === "0" }
 
     // ---- display helpers (ADR-0004, ADR-0007) ----
-    // A send's error as monero_wallet_backend gives it, except "unknown requestId": it started over
+    // A send's error as phi_monero_wallet_backend gives it, except "unknown requestId": it started over
     // and no longer knows the send. Unconfirmed, nothing went out; confirmed, the outcome is unknown.
     function sendErrorText(e, confirmed) {
         if (e !== "unknown requestId") return e || ""
@@ -3506,6 +3506,9 @@ Item {
                                 spacing: Theme.spacing.small
                                 LogosText { text: "Use Tor for"; font.weight: Theme.typography.weightBold }
                                 LogosText { Layout.fillWidth: true; Layout.preferredWidth: 1; wrapMode: Text.Wrap; color: Theme.palette.textSecondary; text: root.torUseTorIntro }
+                                // Above the choices: below them it is off screen on a small window.
+                                LogosText { objectName: "torUseNote"; visible: text !== ""; Layout.fillWidth: true; Layout.preferredWidth: 1; wrapMode: Text.Wrap
+                                            textFormat: Text.PlainText; color: Theme.palette.error; text: root.torUseNote }
                                 Repeater {
                                     model: root.torUseModes
                                     TorUseOption {
@@ -3532,8 +3535,6 @@ Item {
                                             color: Theme.palette.textTertiary; text: root.torUseEveryMode }
                                 LogosText { objectName: "torUseSavedLine"; visible: text !== ""; Layout.fillWidth: true; Layout.preferredWidth: 1; wrapMode: Text.Wrap
                                             textFormat: Text.PlainText; color: Theme.palette.success; text: root.torUseSaved }
-                                LogosText { objectName: "torUseNote"; visible: text !== ""; Layout.fillWidth: true; Layout.preferredWidth: 1; wrapMode: Text.Wrap
-                                            textFormat: Text.PlainText; color: Theme.palette.error; text: root.torUseNote }
                             }
                             WhichTor { prefix: "public"; visible: root.ndUsesTor }
                         }

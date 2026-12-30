@@ -1,4 +1,4 @@
-// intents_module delivers this app's seven intents to its backend, monero_wallet_ui_backend. The
+// intents_module delivers this app's seven intents to its backend, phi_monero_wallet_ui_backend. The
 // fixture app monero_intent_probe (tests/fixtures/intent-probe) asks for each from its own
 // backend; the chooser offers the Monero wallet, it is picked, and the probe reads the answer.
 // The other way round, the backend asks for the two intents the app uses, and the fixture app
@@ -13,7 +13,7 @@ import { join, resolve } from "node:path";
 const root = process.env.LOGOS_QT_MCP || new URL("../result-mcp", import.meta.url).pathname;
 const { test, run } = await import(resolve(root, "test-framework/framework.mjs"));
 
-const APP = "monero_wallet_ui";
+const APP = "phi_monero_wallet_ui";
 const PAY_TO = "5" + "A".repeat(94);
 
 function sessionLog() {

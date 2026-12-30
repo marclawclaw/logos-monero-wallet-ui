@@ -1,5 +1,5 @@
 // MoneroWalletUiBackend's slots and deliveries, driven end to end against a fake
-// monero_wallet_backend and intents_module (fakes/logos_sdk.h). The view is a replica: what it
+// phi_monero_wallet_backend and intents_module (fakes/logos_sdk.h). The view is a replica: what it
 // shows of the backend's state arrives late, so a second press reaches a slot before its button
 // hides, and the slot has to hold. An answer to intents_module reports what already happened, so
 // it has to arrive.
@@ -25,7 +25,7 @@ QString automateParams(const QString &wallet = QStringLiteral("w"), const QStrin
     return QString::fromUtf8(QJsonDocument(o).toJson(QJsonDocument::Compact));
 }
 const QString kAutomate = QStringLiteral("monero.wallet.automate");
-// What monero_wallet_backend answers a grant: the grant it recorded.
+// What phi_monero_wallet_backend answers a grant: the grant it recorded.
 // `expiresAt` 0: it records no end date, as the backend answers (null).
 QString granted(const QString &scope, const QString &module = QStringLiteral("zxmr_module"), const QString &wallet = QStringLiteral("w"),
                 qint64 expiresAt = 0) {
@@ -72,7 +72,7 @@ class BackendTest : public QObject {
     LogosModules *m = nullptr;
     MoneroWalletUiBackend *b = nullptr;
 
-    FakeWalletBackend &wallet() { return m->monero_wallet_backend; }
+    FakeWalletBackend &wallet() { return m->phi_monero_wallet_backend; }
     FakeIntents &intents() { return m->intents; }
     void start() {
         b->_logosCoreSetLogosModulesPtr_(m);
@@ -144,7 +144,7 @@ private slots:
         delete m;
     }
 
-    // A second Review while the first prepares is refused by monero_wallet_backend ("a send is
+    // A second Review while the first prepares is refused by phi_monero_wallet_backend ("a send is
     // already in flight"); that refusal used to sit under the send that was going fine.
     void prepareTwiceKeepsTheFirst() {
         start();
@@ -243,7 +243,7 @@ private slots:
         QCOMPARE(b->lastError(), QString());
     }
 
-    // A job monero_wallet_backend no longer knows (it started over) never settles: following it
+    // A job phi_monero_wallet_backend no longer knows (it started over) never settles: following it
     // kept busy set, and every wallet action disabled, for good.
     void aJobTheBackendLostEnds() {
         start();
@@ -276,7 +276,7 @@ private slots:
         QCOMPARE(b->sendError(), QString());
     }
 
-    // monero_wallet_backend started over and forgot a send still to be decided: it never went out,
+    // phi_monero_wallet_backend started over and forgot a send still to be decided: it never went out,
     // so the form comes back. Kept on screen, it wedged the Send tab: the form stayed hidden.
     void aForgottenUndecidedSendBringsTheFormBack() {
         start();
@@ -347,7 +347,7 @@ private slots:
         QCOMPARE(parse(b->lastJobJson()).value("jobId").toString(), QStringLiteral("b2"));
     }
 
-    // Job ids start over with monero_wallet_backend, so two settles of b1 that end alike are told apart
+    // Job ids start over with phi_monero_wallet_backend, so two settles of b1 that end alike are told apart
     // by their number. By the id alone, the second set the same text, and its sheet waited for good.
     void eachSettleHasItsOwnNumber() {
         start();
@@ -572,7 +572,7 @@ private slots:
         QVERIFY(!intents().responds.at(0).ok);
         QCOMPARE(intents().responds.at(0).error, QStringLiteral("failed"));
     }
-    // The same when monero_wallet_backend forgot the confirmed send (sendForgotten): its outcome is unknown.
+    // The same when phi_monero_wallet_backend forgot the confirmed send (sendForgotten): its outcome is unknown.
     void aForgottenSendDismissedDuringItsRefreshIsAnsweredFailed() {
         dismissDuringTheReadsAfter("d62", "unknown", "{\"ok\":false,\"error\":\"unknown requestId\"}");
         if (QTest::currentTestFailed()) return;
@@ -581,7 +581,7 @@ private slots:
     }
 
     // A second read of a send that went out, while the reads after it are out (an event, in the event
-    // loop they spin), finds monero_wallet_backend has forgotten it. That changes nothing: the send
+    // loop they spin), finds phi_monero_wallet_backend has forgotten it. That changes nothing: the send
     // stays sent, with its txids, and the review is answered with them. It was shown as unknown, and
     // answered failed.
     void aSentSendForgottenDuringItsRefreshStaysSent() {
@@ -785,7 +785,7 @@ private slots:
         QCOMPARE(shown.count(), 1);
     }
 
-    // A send monero_wallet_backend forgot leaves the Send tab to the next: a fill and a hand-over are
+    // A send phi_monero_wallet_backend forgot leaves the Send tab to the next: a fill and a hand-over are
     // taken, not refused as busy.
     void aForgottenSendTakesHandOversAgain() {
         start();
@@ -861,7 +861,7 @@ private slots:
         QCOMPARE(intents().responds.size(), 1);
     }
 
-    // A hand-over the person hasn't confirmed is cancelled at monero_wallet_backend, so it doesn't
+    // A hand-over the person hasn't confirmed is cancelled at phi_monero_wallet_backend, so it doesn't
     // hold its one send for the preview's 120 s, and answered cancelled.
     void unloadingCancelsAnUndecidedHandOver() {
         start();
@@ -1105,7 +1105,7 @@ private slots:
     }
 
     // Once unloading, neither the polls, nor events, nor the view start a call: the read poll ran on
-    // through the unload, and a press reached monero_wallet_backend.
+    // through the unload, and a press reached phi_monero_wallet_backend.
     void nothingStartsDuringAnUnload() {
         start();
         intents().holdReplies = true;
@@ -1128,7 +1128,7 @@ private slots:
         QVERIFY(logged("open not started: the app is closing"));
     }
 
-    // A send prepared while the unload began is cancelled, so it doesn't hold monero_wallet_backend's
+    // A send prepared while the unload began is cancelled, so it doesn't hold phi_monero_wallet_backend's
     // one send for its preview's 120 s, and the unload waits for that cancel.
     void aSendPreparedAsTheAppClosesIsCancelled() {
         start();
@@ -1422,7 +1422,7 @@ private slots:
 
     // ---- monero.wallet.tx_key ----
 
-    // The person types the password; it goes to monero_wallet_backend with the txid asked for, and the
+    // The person types the password; it goes to phi_monero_wallet_backend with the txid asked for, and the
     // key goes only into the answer. A mistyped password leaves the request waiting.
     void aTxKeyIsSharedWithThePassword() {
         start();
@@ -1474,7 +1474,7 @@ private slots:
         QVERIFY(!intents().responds.at(0).ok);
     }
 
-    // Built against a monero_wallet_backend without reveal_tx_key, the intent is answered failed at
+    // Built against a phi_monero_wallet_backend without reveal_tx_key, the intent is answered failed at
     // once; with it, the call is made. Decided when the app is built: the typed client is generated.
     void revealingATxKeyNeedsTheBackendsMethod() {
         struct Without { QString reveal_view_key(const QString &) { return {}; } };
@@ -1525,7 +1525,7 @@ private slots:
         start();
         wallet().answer("list_wallets", kWallets);
         b->deliver("a2", kAutomate, QStringLiteral("{\"wallet\":\"w\",\"module\":\"zxmr_module\",\"scope\":\"duties\","
-                                                   "\"requester\":\"monero_wallet_ui\",\"purpose\":\"monero_wallet_ui asks\"}"), "some_module");
+                                                   "\"requester\":\"phi_monero_wallet_ui\",\"purpose\":\"phi_monero_wallet_ui asks\"}"), "some_module");
         QTRY_COMPARE_WITH_TIMEOUT(b->automateJson().isEmpty(), false, 5000);
         QCOMPARE(parse(b->automateJson()).value("requester").toString(), QStringLiteral("some_module"));
     }

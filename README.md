@@ -1,6 +1,6 @@
 # logos-monero-wallet-ui
 
-`monero_wallet_ui` — the Monero wallet, as one app: balances, a reviewed send, receive addresses
+`phi_monero_wallet_ui` — the Monero wallet, as one app: balances, a reviewed send, receive addresses
 with a QR, activity, and the wallet management (create · restore · open · close · change password ·
 show seed) that Monero GUI keeps under Settings and every Monero wallet ships in the same window.
 
@@ -15,8 +15,8 @@ None of that transfers to Monero:
   open there is nothing for a signer surface to approve;
 - there is no DApp ecosystem asking this wallet to sign.
 
-What actually lets a second app share the open wallet is the **module layer** — `monero_wallet_backend`
-and `monero_wallet_core_module` — not the number of UIs. That is untouched.
+What actually lets a second app share the open wallet is the **module layer** — `phi_monero_wallet_backend`
+and `phi_monero_wallet_core_module` — not the number of UIs. That is untouched.
 
 ## Secrets
 
@@ -45,7 +45,7 @@ requester declares it under `uses` in its own `metadata.json`.
 
 **What a requester gets back.** `ok` with the answer's data, or an error. `intents_module` passes a
 provider's `cancelled`, `bad_request` and `failed` on, and turns any other refusal into `failed`; the
-reason is in this app's log (`monero_wallet_ui: answered failed: <reason>`), never in the answer. It
+reason is in this app's log (`phi_monero_wallet_ui: answered failed: <reason>`), never in the answer. It
 adds its own: `unavailable` (no Monero wallet installed, or not allowed), `not_declared` (your
 manifest doesn't list the intent in `uses`) and `timeout`. So `failed` says only "not done": each
 intent below says what to check before trying again.
@@ -67,7 +67,7 @@ decimal places (`"0.0005"`), never floats. Addresses are checked against the ope
 
 ### `monero.wallet.unlock { wallet }`
 
-Opens the password sheet for `wallet` (the backend registry's name, as `monero_wallet_backend.list_wallets`
+Opens the password sheet for `wallet` (the backend registry's name, as `phi_monero_wallet_backend.list_wallets`
 gives it).
 
 - **ok** `{}` once that wallet is open: at once if it already is, or when an open running for it settles.
@@ -102,7 +102,7 @@ about the payment**: it is answered on arrival. For a payment the requester must
 Puts a send the requester prepared on the review sheet, saying which module prepared it. The requester
 never confirms: the person does, here.
 
-1. Call `monero_wallet_backend.prepare_send({ address, amountXmr | amount, priority?, accountIndex? })`
+1. Call `phi_monero_wallet_backend.prepare_send({ address, amountXmr | amount, priority?, accountIndex? })`
    from the same module that will raise this intent: the backend records who prepared a send, and only
    that module may hand it over. A wallet must be open (raise `monero.wallet.unlock` first if
    `wallet_status().state` isn't `ready` or `syncing`).
@@ -112,7 +112,7 @@ never confirms: the person does, here.
   amount** to the send's address, the fee on top (a deposit to a bridge, say). The sheet then says "One
   transaction for exactly … XMR". A preview that needs several transactions (`preview.txCount > 1`: wallet2
   splits a payment whose inputs don't fit in one) or pays another amount is never shown: the wallet cancels
-  it at `monero_wallet_backend` and answers `failed`, and the Send tab says why. Read
+  it at `phi_monero_wallet_backend` and answers `failed`, and the Send tab says why. Read
   `send_status(requestId).preview` to tell which (a split leaves `txCount`); to pay it, the person can
   consolidate their outputs first (a send to their own address), or pay from another wallet. Without
   `exactAmount` a split send is shown, with "It goes out as N transactions.", and `txids` lists them all.
@@ -176,7 +176,7 @@ sheet says so, names the transaction (with its amount and date from Activity), a
 - **bad_request**: `txid` missing or not 64 hex characters, or `wallet` not a string.
 - **failed**: another request to share waits; the wallet has no key for that transaction (another wallet
   sent it, or it was restored from the seed after sending: wallet2 keeps tx keys only in the wallet file
-  that built them); or **this app's `monero_wallet_backend` can't reveal transaction keys yet** (see
+  that built them); or **this app's `phi_monero_wallet_backend` can't reveal transaction keys yet** (see
   "Needs from the backend": until then every `tx_key` is answered `failed` at once).
 - A wrong password, or a wallet busy building a transaction, leaves the sheet up, saying so, to try again.
   Waiting works as for `receive_address`.
@@ -200,7 +200,7 @@ checkbox: pressing Allow, under the funds-at-risk warning, is the consent. The o
 long: **90 days** (chosen, with the date it ends on beside it) or **No end date** ("Access lasts until you
 remove it."). Nothing is granted before that press.
 
-- `wallet` (string, required): the backend registry's name, as `monero_wallet_backend.list_wallets` gives it.
+- `wallet` (string, required): the backend registry's name, as `phi_monero_wallet_backend.list_wallets` gives it.
 - `module` (string, required): the module that would get access. A module name: `^[a-z][a-z0-9_]{0,63}$`,
   exactly as given (no trimming).
 - `scope` (string, required): `"duties"`, or `"duties+payouts"`. Duties: the module reads the wallet's view
@@ -221,9 +221,9 @@ remove it."). Nothing is granted before that press.
   neither; a `purpose` too long or with those characters; a `wallet` this app does not know; a wallet on
   **mainnet** (also when it turns out to be on mainnet once opened).
 - **failed**: another request waits for the person (this kind, a share, or an unlock on screen: one at a
-  time); this app's `monero_wallet_backend` has no automation (see "Needs from the backend"); the backend
+  time); this app's `phi_monero_wallet_backend` has no automation (see "Needs from the backend"); the backend
   refused the grant (`not authorized`, say) or did not answer. **`failed` after the person allowed it may
-  still have been granted** when the backend did not answer: read `monero_wallet_backend.automation_status()`
+  still have been granted** when the backend did not answer: read `phi_monero_wallet_backend.automation_status()`
   before asking again.
 - **Where the person goes.** With the wallet open, straight to the review. With it **closed**, straight to
   that wallet's password prompt (it says another app asked, and that nothing is allowed yet), then the review:
@@ -253,17 +253,17 @@ remove it."). Nothing is granted before that press.
 
 A requester's flow, for zXMR: choose the reserve wallet (`monero.wallet.receive_address { primary: true }` gives
 its `wallet`), raise `monero.wallet.automate { wallet, module: "zxmr_module", scope, purpose }`, and on `ok`
-use `monero_wallet_backend`'s automation calls as `module`. On `cancelled`, do not ask again unprompted.
+use `phi_monero_wallet_backend`'s automation calls as `module`. On `cancelled`, do not ask again unprompted.
 
 ### For zXMR: pay and prove a deposit, choose a payout address, choose a reserve account
 
 Pay and prove a deposit (one module of zXMR's makes every call below: the one that prepares the send
 must be the one that hands it over):
 
-1. If `monero_wallet_backend.wallet_status().state` is neither `ready` nor `syncing`, raise
+1. If `phi_monero_wallet_backend.wallet_status().state` is neither `ready` nor `syncing`, raise
    `monero.wallet.unlock { wallet }` (a name from `list_wallets`), or `monero.accounts.manage` to let the
    person open one.
-2. `monero_wallet_backend.prepare_send({ address: <reserve address>, amount: "<atomic units>" })` →
+2. `phi_monero_wallet_backend.prepare_send({ address: <reserve address>, amount: "<atomic units>" })` →
    `{ requestId }` (`{ ok: false, code: "waiting_for_tor" }`: try again once the wallet has moved to Tor).
 3. Optionally poll `send_status(requestId)` until `previewed`, and stop early if `preview.txCount` isn't 1.
 4. Raise `monero.wallet.review_send { requestId, exactAmount: "<the same amount in XMR>" }` → ok
@@ -295,7 +295,7 @@ the Tor that comes with Logos, hands off to the Tor app.
 
 ### Through intents_module
 
-Every intent goes through `intents_module` and this app's **backend**, `monero_wallet_ui_backend`;
+Every intent goes through `intents_module` and this app's **backend**, `phi_monero_wallet_ui_backend`;
 the view neither asks nor answers (`ci/no-qml-intents.sh`, run in CI, fails if it does).
 
 - The seven it provides reach the backend's `deliver()`, which answers them and shows the person
@@ -314,7 +314,7 @@ the view neither asks nor answers (`ci/no-qml-intents.sh`, run in CI, fails if i
 - Unloading the backend answers every delivery it holds, once each: an unlock on screen `cancelled`,
   as no open was sent for it; one waiting on an open `failed`, as nobody will hear how the open
   went; a hand-over on the sheet as `review_send` says above. A send still to be decided, handed
-  over or the person's own, is cancelled at `monero_wallet_backend`, so it doesn't hold its one send
+  over or the person's own, is cancelled at `phi_monero_wallet_backend`, so it doesn't hold its one send
   for the preview's 120 s. A delivery taken just before, or arriving while it unloads, is taken and
   answered `cancelled`: `intents_module` ends a request only on its answer. Once the unload is done,
   one is refused (`deliver()` answers `{"ok":false}`), as the host may tear the backend down before
@@ -337,10 +337,10 @@ app, and an app that still asks this one from its view gets no answer: release t
 
 ## Needs from the backend
 
-What the intents above need from `monero_wallet_backend` and `monero_wallet_core_module` that they don't
+What the intents above need from `phi_monero_wallet_backend` and `phi_monero_wallet_core_module` that they don't
 have upstream yet. This app is built for them already; nothing here forks them.
 
-1. **`monero_wallet_backend.reveal_tx_key(password, txid)`**, for `monero.wallet.tx_key`. A custodian
+1. **`phi_monero_wallet_backend.reveal_tx_key(password, txid)`**, for `monero.wallet.tx_key`. A custodian
    method passing through to the engine, as `reveal_view_key` does: `{ ok, txid, txKey }`, or
    `{ ok: false, error }` (`wrong password`, `no tx key for this transaction`, the engine's busy refusal).
    It needs the engine's **`revealTxKey(password, txid)`** → `{ txid, txKey }` (main key then additional
@@ -378,7 +378,7 @@ have upstream yet. This app is built for them already; nothing here forks them.
    - **The engine.** What the sheets say, that a granted module's payouts "still wait for you to confirm
      them", is true only when no other module can build and commit a transaction itself. That is the
      engine fork at `b71cccf` or later (`create_transaction`, `commit_transaction`, `dispose_transaction`
-     and `deleteWallet` answer `monero_wallet_backend` only); an older engine lets any installed module
+     and `deleteWallet` answer `phi_monero_wallet_backend` only); an older engine lets any installed module
      spend from an open wallet, whatever this app says. Ship the two together.
 
    The calls are made only where the typed client has them (`src/backend_ahead.h`); built against
@@ -386,10 +386,10 @@ have upstream yet. This app is built for them already; nothing here forks them.
 
 ## Backend
 
-The backend runs as the core module `monero_wallet_ui_backend` (`"backend": "module"`), not in
-ui-host, and only this app's view and `intents_module` may call it. `monero_wallet_backend` takes
+The backend runs as the core module `phi_monero_wallet_ui_backend` (`"backend": "module"`), not in
+ui-host, and only this app's view and `intents_module` may call it. `phi_monero_wallet_backend` takes
 that backend as its custodian and approver (open, create, restore, Use Tor for, broadcast,
-close…); a release that still names `monero_wallet_ui` refuses those calls as `not authorized`.
+close…); a release that still names `phi_monero_wallet_ui` refuses those calls as `not authorized`.
 
 `nix run .#ui-tests` runs `tests/*.mjs` in Basecamp: the backend loads as a restricted core module
 (`backend-module.mjs`), `intents_module` delivers the seven intents to it and the backend asks the
@@ -403,10 +403,10 @@ tests click as a person would.
 
 The view reads the backend's state late, so a second press can reach a slot before its button
 hides: a second Review, Send or wallet action while the first is out starts nothing. A job
-`monero_wallet_backend` no longer knows ends as failed, and a send's status read with no reply
+`phi_monero_wallet_backend` no longer knows ends as failed, and a send's status read with no reply
 is read again. A send it no longer knows (it started over) ends too: one the person confirmed
 with its outcome unknown, one still to be decided with the form back. `nix flake check` drives these slots, and each delivery through to its answer,
-against a fake `monero_wallet_backend` and `intents_module` (`backend`, `tests/backend`).
+against a fake `phi_monero_wallet_backend` and `intents_module` (`backend`, `tests/backend`).
 
 `monero_node_module`'s flake publishes no `config`, so the runners (`nix run`, `.#ui-tests`,
 `.#ui-dev`, `.#ui-dev-portable`) hand Basecamp its `tor_module`, the portable build to the
@@ -417,7 +417,7 @@ portable one (`nix flake check`: `runners`).
 A custodian can let a node module (zXMR's `zxmr_module`, say) use **one** wallet without a person:
 while that wallet is open, the module reads what its duties need (view key, transaction keys,
 received outputs, key images, signatures) and builds payouts, and with the `duties+payouts` scope it
-also sends the payouts it built, with no one confirming. `monero_wallet_backend` keeps the grants
+also sends the payouts it built, with no one confirming. `phi_monero_wallet_backend` keeps the grants
 ("Needs from the backend", 3); this app shows them and makes them.
 
 - **Hot, everywhere.** A wallet with a grant says "Hot · automated by <module>. Its funds are at risk

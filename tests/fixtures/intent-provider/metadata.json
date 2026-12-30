@@ -5,7 +5,7 @@
   "type": "ui_qml",
   "interface": "universal",
   "category": "testing",
-  "description": "Test fixture for monero_wallet_ui: provides the two intents the wallet's backend asks for, as their real providers declare them, and answers each from deliver() as tests/intents.mjs sets it (not a real app)",
+  "description": "Test fixture for phi_monero_wallet_ui: provides the two intents the wallet's backend asks for, as their real providers declare them, and answers each from deliver() as tests/intents.mjs sets it (not a real app)",
   "main": "monero_intent_provider_plugin",
   "backend": "module",
   "icon": "src/icons/icon.png",

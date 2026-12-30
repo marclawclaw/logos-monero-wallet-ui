@@ -1,14 +1,14 @@
 {
-  description = "Logos monero_wallet_ui — send and receive Monero; balances, history, a reviewed send. Holds no key material.";
+  description = "Logos phi_monero_wallet_ui — send and receive Monero; balances, history, a reviewed send. Holds no key material.";
 
   inputs = {
     logos-module-builder.url = "github:logos-co/logos-module-builder";
-    monero_wallet_backend = {
-      url = "github:logos-co/logos-monero-wallet-backend";
+    phi_monero_wallet_backend = {
+      url = "github:marclawclaw/logos-monero-wallet-backend/5d6f2ca6f61d59fdcb7b972843d8307ef719ba10";
       inputs.logos-module-builder.follows = "logos-module-builder";
     };
-    monero_wallet_core_module.follows = "monero_wallet_backend/monero_wallet_core_module";
-    monero_node_module.follows = "monero_wallet_backend/monero_node_module";
+    phi_monero_wallet_core_module.follows = "phi_monero_wallet_backend/phi_monero_wallet_core_module";
+    monero_node_module.follows = "phi_monero_wallet_backend/monero_node_module";
     # contracts/intents.lidl, for the backend's modules().bind_intents(): the
     # file only, so nothing of intents_module is built or bundled.
     logos-intents-module = {
@@ -99,7 +99,7 @@
             exit 1
           '');
 
-      # The backend's slots and deliveries end to end, against a fake monero_wallet_backend and
+      # The backend's slots and deliveries end to end, against a fake phi_monero_wallet_backend and
       # intents_module (tests/backend).
       backendTest = system:
         let pkgs = logos-module-builder.inputs.nixpkgs.legacyPackages.${system};
@@ -131,7 +131,7 @@
           ext = if pkgs.stdenv.hostPlatform.isDarwin then "dylib" else "so";
         in pkgs.runCommand "monero-wallet-ui-intent-provider" { nativeBuildInputs = [ pkgs.jq lm ]; } ''
           set -euo pipefail
-          plugin=${app}/lib/monero_wallet_ui_backend_plugin.${ext}
+          plugin=${app}/lib/phi_monero_wallet_ui_backend_plugin.${ext}
           methods=$(lm methods "$plugin" --json | jq -c '[.[].name]')
           test "$methods" = '["view_endpoint","deliver"]' \
             || { echo "FAIL: the backend module's methods are $methods"; exit 1; }
@@ -139,7 +139,7 @@
             echo "FAIL: MoneroWalletUiBackend has no deliver(), so every delivery is refused"; exit 1
           fi
           echo "PASS: the backend module hands deliveries to MoneroWalletUiBackend::deliver()"
-          meta=${app}/lib/monero_wallet_ui_backend/metadata.json
+          meta=${app}/lib/phi_monero_wallet_ui_backend/metadata.json
           jq -e '[.provides[].intent] | contains(["monero.wallet.unlock", "monero.accounts.manage",
                                                   "monero.wallet.send", "monero.wallet.review_send",
                                                   "monero.wallet.receive_address", "monero.wallet.tx_key",

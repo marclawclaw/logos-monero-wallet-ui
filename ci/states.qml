@@ -1842,7 +1842,7 @@ Item {
             expect("closing the wallet declines a handed-over send still undecided", fake.count("cancelSend"), scene.cancels + 1)
             fake.reviewJson = ""
         },
-        // ---- a send monero_wallet_backend forgot (it started over) ----
+        // ---- a send phi_monero_wallet_backend forgot (it started over) ----
         function (v) {
             walletOpen()
             v.selectTab(1)

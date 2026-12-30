@@ -2,7 +2,7 @@
 
 - Status: Proposed (UI ready; waits for the backend)
 - Date: 2026-11-30
-- Scope: `monero_wallet_ui` (QML); needs logos-monero-wallet-backend and logos-monero-wallet-core-module
+- Scope: `phi_monero_wallet_ui` (QML); needs logos-monero-wallet-backend and logos-monero-wallet-core-module
 
 ## Context
 

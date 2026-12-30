@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # Local-node mode over the QML inspector on 3768. Run against logos-standalone-app (offscreen) with
-# monero_wallet_ui and the wallet modules, plus monerod_module --load'ed for the default run and
+# phi_monero_wallet_ui and the wallet modules, plus monerod_module --load'ed for the default run and
 # absent for --absent. Creates a throwaway stagenet wallet.
 import base64, json, socket, sys, time
 from pathlib import Path

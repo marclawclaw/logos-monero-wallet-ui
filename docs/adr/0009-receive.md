@@ -2,7 +2,7 @@
 
 - Status: Proposed
 - Date: 2026-11-30
-- Scope: `monero_wallet_ui` (QML only)
+- Scope: `phi_monero_wallet_ui` (QML only)
 
 ## Context
 
