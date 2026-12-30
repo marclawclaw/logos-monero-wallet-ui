@@ -4,7 +4,7 @@
   inputs = {
     logos-module-builder.url = "github:logos-co/logos-module-builder";
     phi_monero_wallet_backend = {
-      url = "github:marclawclaw/logos-monero-wallet-backend/b48df2f43aaccc8e4a18fc3265f23e936b85b91c";
+      url = "github:marclawclaw/logos-monero-wallet-backend/5d6f2ca6f61d59fdcb7b972843d8307ef719ba10";
       inputs.logos-module-builder.follows = "logos-module-builder";
     };
     phi_monero_wallet_core_module.follows = "phi_monero_wallet_backend/phi_monero_wallet_core_module";

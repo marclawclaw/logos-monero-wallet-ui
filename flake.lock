@@ -2249,17 +2249,17 @@
         "phi_monero_wallet_core_module": "phi_monero_wallet_core_module"
       },
       "locked": {
-        "lastModified": 1798623271,
-        "narHash": "sha256-oU64mSR2LR+nUqfkCh7FMRpKpvAF3XBnfHOP5yh9z6I=",
+        "lastModified": 1798626273,
+        "narHash": "sha256-RK2DSZSLoJe7Ysl/e7Vmi0PoOBbOyGp33IY370tzEx4=",
         "owner": "marclawclaw",
         "repo": "logos-monero-wallet-backend",
-        "rev": "b48df2f43aaccc8e4a18fc3265f23e936b85b91c",
+        "rev": "5d6f2ca6f61d59fdcb7b972843d8307ef719ba10",
         "type": "github"
       },
       "original": {
         "owner": "marclawclaw",
         "repo": "logos-monero-wallet-backend",
-        "rev": "b48df2f43aaccc8e4a18fc3265f23e936b85b91c",
+        "rev": "5d6f2ca6f61d59fdcb7b972843d8307ef719ba10",
         "type": "github"
       }
     },
