@@ -3506,6 +3506,9 @@ Item {
                                 spacing: Theme.spacing.small
                                 LogosText { text: "Use Tor for"; font.weight: Theme.typography.weightBold }
                                 LogosText { Layout.fillWidth: true; Layout.preferredWidth: 1; wrapMode: Text.Wrap; color: Theme.palette.textSecondary; text: root.torUseTorIntro }
+                                // Above the choices: below them it is off screen on a small window.
+                                LogosText { objectName: "torUseNote"; visible: text !== ""; Layout.fillWidth: true; Layout.preferredWidth: 1; wrapMode: Text.Wrap
+                                            textFormat: Text.PlainText; color: Theme.palette.error; text: root.torUseNote }
                                 Repeater {
                                     model: root.torUseModes
                                     TorUseOption {
@@ -3532,8 +3535,6 @@ Item {
                                             color: Theme.palette.textTertiary; text: root.torUseEveryMode }
                                 LogosText { objectName: "torUseSavedLine"; visible: text !== ""; Layout.fillWidth: true; Layout.preferredWidth: 1; wrapMode: Text.Wrap
                                             textFormat: Text.PlainText; color: Theme.palette.success; text: root.torUseSaved }
-                                LogosText { objectName: "torUseNote"; visible: text !== ""; Layout.fillWidth: true; Layout.preferredWidth: 1; wrapMode: Text.Wrap
-                                            textFormat: Text.PlainText; color: Theme.palette.error; text: root.torUseNote }
                             }
                             WhichTor { prefix: "public"; visible: root.ndUsesTor }
                         }
