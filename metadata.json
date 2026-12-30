@@ -1,19 +1,19 @@
 {
-  "name": "monero_wallet_ui",
-  "display_name": "Monero Wallet",
-  "version": "0.2.1",
+  "name": "phi_monero_wallet_ui",
+  "display_name": "φ Monero Wallet",
+  "version": "0.3.0",
   "type": "ui_qml",
   "interface": "universal",
   "category": "wallet",
-  "description": "The Monero wallet: balances, a reviewed send, receive addresses with a QR, activity, and the wallet management (create, restore, open, close, change password, show seed) every Monero wallet keeps in the same app. The password crosses as a SLOT argument only, never as a property.",
+  "description": "marclawclaw's fork of the Logos Monero Wallet (φ marks our forks). The Monero wallet: balances, a reviewed send, receive addresses with a QR, activity, and the wallet management (create, restore, open, close, change password, show seed) every Monero wallet keeps in the same app. The password crosses as a SLOT argument only, never as a property.",
   "author": "Logos Core Team",
-  "main": "monero_wallet_ui_plugin",
+  "main": "phi_monero_wallet_ui_plugin",
   "backend": "module",
   "icon": "src/icons/monero_wallet.png",
   "view": "qml/MoneroWalletView.qml",
   "dependencies": [
-    { "name": "monero_wallet_backend", "version": "~0.2.1" },
-    { "name": "monero_wallet_core_module", "version": "~0.2.1" },
+    { "name": "phi_monero_wallet_backend", "version": "~0.3.0" },
+    { "name": "phi_monero_wallet_core_module", "version": "~0.3.0" },
     { "name": "monero_node_module", "version": "~0.2.0" }
   ],
   "interface_dependencies": [
@@ -60,7 +60,7 @@
           "name": "requestId",
           "type": "string",
           "required": true,
-          "description": "A send the requester itself prepared with monero_wallet_backend.prepare_send (the backend records who did), still preparing or previewed; the person reviews its preview here and decides. Answers ok with {requestId, txids} (txids: the backend's string) once broadcast; cancelled when the person cancels or dismisses it; failed otherwise, which includes a broadcast that may or may not have gone out. So failed is no proof nothing was sent: before preparing the payment again, ask monero_wallet_backend.send_status(requestId), and if it is unknown or no longer known, look for the payment in the wallet's history; never retry on failed alone. Prepare it right before raising this (a preview expires after 120 s), and cancel_send it on any refusal: the backend holds one send in flight."
+          "description": "A send the requester itself prepared with phi_monero_wallet_backend.prepare_send (the backend records who did), still preparing or previewed; the person reviews its preview here and decides. Answers ok with {requestId, txids} (txids: the backend's string) once broadcast; cancelled when the person cancels or dismisses it; failed otherwise, which includes a broadcast that may or may not have gone out. So failed is no proof nothing was sent: before preparing the payment again, ask phi_monero_wallet_backend.send_status(requestId), and if it is unknown or no longer known, look for the payment in the wallet's history; never retry on failed alone. Prepare it right before raising this (a preview expires after 120 s), and cancel_send it on any refusal: the backend holds one send in flight."
         },
         {
           "name": "exactAmount",
@@ -97,7 +97,7 @@
       "intent": "monero.wallet.automate",
       "params": [
         { "name": "wallet", "type": "string", "required": true,
-          "description": "The backend registry's name for the wallet the module would use. The person reviews the request here, read-only and prefilled, and decides; nothing is granted without their approval. Answers ok with {wallet, module, scope, network, expiresAt}, the values actually granted: expiresAt is Unix seconds, or null for no end date (the person chooses 90 days, the default, or no end date, on the sheet). Raised again for a module that already holds the wallet it is a renewal: the sheet always shows it, says the current end and the new one, and grants afresh; cancelled when the person declines or dismisses it; bad_request for malformed params, a wallet this app does not know, a wallet on mainnet (testnet only: the wallet is made hot) or a module name that fails the check; failed otherwise (another request waits, or the wallet backend refused or did not answer: a grant that was not answered may still hold, so read monero_wallet_backend.automation_status)" },
+          "description": "The backend registry's name for the wallet the module would use. The person reviews the request here, read-only and prefilled, and decides; nothing is granted without their approval. Answers ok with {wallet, module, scope, network, expiresAt}, the values actually granted: expiresAt is Unix seconds, or null for no end date (the person chooses 90 days, the default, or no end date, on the sheet). Raised again for a module that already holds the wallet it is a renewal: the sheet always shows it, says the current end and the new one, and grants afresh; cancelled when the person declines or dismisses it; bad_request for malformed params, a wallet this app does not know, a wallet on mainnet (testnet only: the wallet is made hot) or a module name that fails the check; failed otherwise (another request waits, or the wallet backend refused or did not answer: a grant that was not answered may still hold, so read phi_monero_wallet_backend.automation_status)" },
         { "name": "module", "type": "string", "required": true,
           "description": "The module that would get access to the wallet, a module name (a lowercase letter, then lowercase letters, digits and underscores, at most 64 characters). The review sheet shows it next to the requester Logos reports, and says the asking app chose it: it is not checked to belong to the requester" },
         { "name": "scope", "type": "string", "required": true,
@@ -133,7 +133,9 @@
     { "intent": "tor.manage", "cardinality": "single" }
   ],
   "codegen": {
-    "rep": "src/monero_wallet_ui.rep"
+    "rep": "src/monero_wallet_ui.rep",
+    "backend_class": "MoneroWalletUiBackend",
+    "backend_header": "monero_wallet_ui_backend.h"
   },
   "nix": {
     "external_libraries": [],

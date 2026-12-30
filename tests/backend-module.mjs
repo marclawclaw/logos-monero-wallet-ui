@@ -1,5 +1,5 @@
-// The backend runs as the core module monero_wallet_ui_backend ("backend": "module"):
-// it is loaded and restricted to this app, it reaches monero_wallet_backend, and the
+// The backend runs as the core module phi_monero_wallet_ui_backend ("backend": "module"):
+// it is loaded and restricted to this app, it reaches phi_monero_wallet_backend, and the
 // view shows what it answers. Run with `nix run .#ui-tests`.
 import { readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -7,7 +7,7 @@ import { join, resolve } from "node:path";
 const root = process.env.LOGOS_QT_MCP || new URL("../result-mcp", import.meta.url).pathname;
 const { test, run } = await import(resolve(root, "test-framework/framework.mjs"));
 
-const APP = "monero_wallet_ui";
+const APP = "phi_monero_wallet_ui";
 const BACKEND = `${APP}_backend`;
 
 function sessionLog() {
@@ -26,17 +26,17 @@ async function evalOn(app, objectName, expression) {
   return res.result;
 }
 
-test("backend module: the view shows the backend's answer from monero_wallet_backend", async (app) => {
+test("backend module: the view shows the backend's answer from phi_monero_wallet_backend", async (app) => {
   let v;
   await app.waitFor(async () => {
     v = await evalOn(app, "moneroWalletRoot", "root.backend.networksJson");
     if (!(v && v !== "{}")) throw new Error(`root.backend.networksJson: ${v}`);
-  }, { timeout: 60000, interval: 500, description: "the backend to reach monero_wallet_backend" });
+  }, { timeout: 60000, interval: 500, description: "the backend to reach phi_monero_wallet_backend" });
 });
 
-// monero_wallet_backend's custodian is this backend, not the view: Node's first Save is a
+// phi_monero_wallet_backend's custodian is this backend, not the view: Node's first Save is a
 // custodian call (set_tor_use), refused as "not authorized" to any other caller.
-test("backend module: monero_wallet_backend takes the backend's custodian calls", async (app) => {
+test("backend module: phi_monero_wallet_backend takes the backend's custodian calls", async (app) => {
   await app.waitFor(async () => {
     if (await evalOn(app, "moneroWalletRoot", "root.nodeSetupNeeded") !== true) throw new Error("Node is not waiting to be saved");
   }, { timeout: 60000, interval: 500, description: "a fresh profile's first-run Node choice" });

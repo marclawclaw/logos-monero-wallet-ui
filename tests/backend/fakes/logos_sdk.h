@@ -1,7 +1,7 @@
 #pragma once
 
 // Stands in for the logos_sdk.h the builder generates: the typed clients the backend calls,
-// answered by the test instead of monero_wallet_backend and intents_module, so
+// answered by the test instead of phi_monero_wallet_backend and intents_module, so
 // tests/backend/backend_test.cpp drives the backend's slots with no Basecamp and no wallet.
 
 #include <cstdint>
@@ -34,7 +34,7 @@ struct AsyncResult {
 enum class SubStatus { Armed, Lost, Abandoned };
 }  // namespace logos
 
-// monero_wallet_backend. Every call is recorded; `answers` answers a method, else {"ok":true}.
+// phi_monero_wallet_backend. Every call is recorded; `answers` answers a method, else {"ok":true}.
 // A sync call that gets no reply returns "", as the generated client does.
 class FakeWalletBackend {
 public:
@@ -78,7 +78,7 @@ public:
     QString change_password(const QString &o, const QString &n) { return call("change_password", {o, n}); }
     QString reveal_seed(const QString &p) { return call("reveal_seed", {p}); }
     QString reveal_view_key(const QString &p) { return call("reveal_view_key", {p}); }
-    // Not in monero_wallet_backend yet (README, "Needs from the backend"): the shape asked for there.
+    // Not in phi_monero_wallet_backend yet (README, "Needs from the backend"): the shape asked for there.
     QString reveal_tx_key(const QString &p, const QString &txid) { return call("reveal_tx_key", {p, txid}); }
     // Automation, as marclawclaw's backend fork has it (branch automation).
     QString grant_automation(const QString &doc) { return call("grant_automation", {doc}); }
@@ -200,7 +200,7 @@ private:
 };
 
 struct LogosModules {
-    FakeWalletBackend monero_wallet_backend;
+    FakeWalletBackend phi_monero_wallet_backend;
     FakeIntents intents;
     IntentsClient bind_intents(const QString &) { return IntentsClient(&intents); }
 };

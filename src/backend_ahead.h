@@ -6,7 +6,7 @@
 
 #include <QString>
 
-// Calls into a monero_wallet_backend newer than upstream's (README, "Needs from the backend"). The
+// Calls into a phi_monero_wallet_backend newer than upstream's (README, "Needs from the backend"). The
 // typed client is generated from the backend this app is built against, so each call is made only
 // where that client has the method; built against one without, the feature says it is unavailable.
 

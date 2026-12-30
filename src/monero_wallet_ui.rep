@@ -82,7 +82,7 @@ class MoneroWalletUi
     SLOT(QString revealSeed(QString password))
     SLOT(QString revealViewKey(QString password))
     SLOT(void closeWallet())
-    // Remove a wallet for good (monero_wallet_backend.forget_wallet): its files and its registry
+    // Remove a wallet for good (phi_monero_wallet_backend.forget_wallet): its files and its registry
     // entry. Refused by the backend while that wallet is open, opening or closing. Tracked like
     // the other lifecycle calls, so it settles as lastJobJson kind "forget". The view warns first
     // and asks for the name typed back: only the recovery phrase reaches the money again.
@@ -202,7 +202,7 @@ class MoneroWalletUi
     SLOT(void dismissAutomateOpen(QString request))
 
     // ---- automation: a module using ONE wallet without a person (testnet only) ----
-    // monero_wallet_backend's grants, as automation_status() lists them, with what the app says of each one's
+    // phi_monero_wallet_backend's grants, as automation_status() lists them, with what the app says of each one's
     // end (access_end.h; decided here, the view only lays it out):
     // { supported, grants: [{ wallet, module, scope: duties|duties+payouts, grantedAt, expiresAt?, hot, open,
     //   unsaved?, end: { state: none|later|soon|urgent, text, date } }],
