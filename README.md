@@ -279,7 +279,7 @@ have upstream yet. This app is built for them already; nothing here forks them.
    `{ ok: false, error }` (`wrong password`, `no tx key for this transaction`, the engine's busy refusal).
    It needs the engine's **`revealTxKey(password, txid)`** → `{ txid, txKey }` (main key then additional
    keys, as `get_tx_key`), which upstream `monero_wallet_core_module` lacks: asked for in
-   logos-co/logos-monero-wallet-core-module#25, and in marclawclaw's fork (9014f8c). The typed client is
+   logos-co/logos-monero-wallet-core-module#25, and in marclawclaw's fork (f67a00c). The typed client is
    generated from the backend this app is built against (`src/backend_ahead.h`), so `tx_key` answers `failed` at
    once until `flake.lock` brings in a backend with the method; then it works with no change here.
 2. **`prepare_send`'s `singleTransaction: true`** (wanted, not needed). wallet2's `create_transactions_2`
