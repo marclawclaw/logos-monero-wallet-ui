@@ -356,7 +356,7 @@ have upstream yet. This app is built for them already; nothing here forks them.
    `{ ok: false, error }` (`wrong password`, `no tx key for this transaction`, the engine's busy refusal).
    It needs the engine's **`revealTxKey(password, txid)`** → `{ txid, txKey }` (main key then additional
    keys, as `get_tx_key`), which upstream `monero_wallet_core_module` lacks: asked for in
-   logos-co/logos-monero-wallet-core-module#25, and in marclawclaw's fork (9014f8c). The typed client is
+   logos-co/logos-monero-wallet-core-module#25, and in marclawclaw's fork (f67a00c). The typed client is
    generated from the backend this app is built against (`src/backend_ahead.h`), so `tx_key` answers `failed` at
    once until `flake.lock` brings in a backend with the method; then it works with no change here.
 2. **`prepare_send`'s `singleTransaction: true`** (wanted, not needed). wallet2's `create_transactions_2`
@@ -388,7 +388,7 @@ have upstream yet. This app is built for them already; nothing here forks them.
      has when the person keeps it, and none for "No end date".
    - **The engine.** What the sheets say, that a granted module's payouts "still wait for you to confirm
      them", is true only when no other module can build and commit a transaction itself. That is the
-     engine fork at `f40ff07` or later (`create_transaction`, `commit_transaction`, `dispose_transaction`
+     engine fork at `b71cccf` or later (`create_transaction`, `commit_transaction`, `dispose_transaction`
      and `deleteWallet` answer `monero_wallet_backend` only); an older engine lets any installed module
      spend from an open wallet, whatever this app says. Ship the two together.
 
