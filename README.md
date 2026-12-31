@@ -1,5 +1,13 @@
 # logos-monero-wallet-ui
 
+> This is a fork of
+> [logos-co/logos-monero-wallet-ui](https://github.com/logos-co/logos-monero-wallet-ui), used by
+> [zXMR](https://github.com/marclawclaw/zxmr). zXMR's changes are on the
+> [`zxmr-intents-automate`](https://github.com/marclawclaw/logos-monero-wallet-ui/tree/zxmr-intents-automate)
+> branch, not on this one. [Why we use
+> forks](https://github.com/marclawclaw/zxmr#why-we-use-forks) says what we added and when we can
+> drop it.
+
 `monero_wallet_ui` — the Monero wallet, as one app: balances, a reviewed send, receive addresses
 with a QR, activity, and the wallet management (create · restore · open · close · change password ·
 show seed) that Monero GUI keeps under Settings and every Monero wallet ships in the same window.
