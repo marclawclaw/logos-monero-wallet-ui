@@ -1203,7 +1203,10 @@ Item {
     // when the user happens to press Hide or the one Close button. Any holder of either role
     // can close the session out from under this view.
     function closeSheets() {
-        openWalletSheet.close(); createSheet.close(); seedSheet.close(); addWalletSheet.close(); manageAddressesSheet.close()
+        // Another wallet is open still, or again after a close that failed: the switch waits on its sheet.
+        // (Not unlockSwitching: onWalletOpenChanged runs before that binding does.)
+        if (!(root.unlockPending && root.walletOpen)) openWalletSheet.close()
+        createSheet.close(); seedSheet.close(); addWalletSheet.close(); manageAddressesSheet.close()
         passwordSheet.close(); secretsSheet.close(); forgetSheet.close()
         keysSheet.close(); nodeSheet.close(); automateSheet.close()
     }
@@ -2473,7 +2476,8 @@ Item {
             LogosText { objectName: "unlockSwitchLine"; visible: root.unlockSwitching; textFormat: Text.PlainText; wrapMode: Text.Wrap
                         Layout.fillWidth: true; Layout.preferredWidth: 1; color: Theme.palette.warning
                         text: "“" + (root.status.wallet || "") + "” is open. Switching closes it, then asks for this wallet's password. "
-                              + "Apps that use “" + (root.status.wallet || "") + "” wait until you open it again." }
+                              + "Apps that use “" + (root.status.wallet || "") + "” wait until you open it again."
+                              + (root.sendOpen && (root.send.state === "preparing" || root.send.state === "previewed") ? " The payment waiting for your review is cancelled." : "") }
             // Only when no wallet was picked: a driver, or opening by name.
             LogosTextField { id: openNameField; objectName: "openNameField"; visible: root.openTarget === ""
                              placeholderText: "Wallet name"; Layout.fillWidth: true }
@@ -2492,7 +2496,7 @@ Item {
             }
             LogosText { objectName: "openSheetError"; visible: text !== ""; Layout.fillWidth: true; Layout.preferredWidth: 1; wrapMode: Text.Wrap
                         textFormat: Text.PlainText; color: Theme.palette.error
-                        text: root.sheetError !== "" ? root.sheetError : root.unlockSwitching ? root.friendlyError(root.backend.lastError) : "" }
+                        text: root.sheetError !== "" ? root.sheetError : root.unlockSwitching && /^close\s*:/i.test(root.backend.lastError) ? root.friendlyError(root.backend.lastError) : "" }
             // The app asked for one wallet; which one opens is the person's to choose.
             LogosText { objectName: "unlockOthersLabel"; visible: unlockOthers.count > 0; text: "Use another wallet"
                         color: Theme.palette.textSecondary; font.pixelSize: Theme.typography.secondaryText; Layout.topMargin: Theme.spacing.small }
@@ -2506,7 +2510,8 @@ Item {
                         required property var modelData
                         objectName: "unlockUse_" + modelData.name
                         text: root.elideName(modelData.name); enabled: root.sheetJob === "" && !root.busy
-                        onClicked: { openPw.text = ""; root.sheetError = ""; root.openTarget = modelData.name; openNameField.text = modelData.name }
+                        // The pick last, in one call: it remakes this list, and the button with it.
+                        onClicked: { openPw.text = ""; root.sheetError = ""; root.openWalletNamed(modelData.name) }
                     }
                 }
             }

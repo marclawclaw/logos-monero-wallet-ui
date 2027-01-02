@@ -73,7 +73,7 @@ gives it).
 - **ok** `{}` once that wallet is open: at once if it already is, or when an open running for it settles.
 - **cancelled**: the person closed the sheet without opening, or the app's tab closed.
 - **bad_request**: `wallet` missing or empty.
-- **failed**: the open failed (not on a wrong password: the sheet stays, saying to try again), the person
+- **failed**: another wallet is open and there is no wallet of that name, the open failed (not on a wrong password: the sheet stays, saying to try again), the person
   opened another wallet instead, or the app closed while the open ran. A second unlock ends the first on
   screen.
 

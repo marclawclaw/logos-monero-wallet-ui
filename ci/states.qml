@@ -23,6 +23,7 @@ Item {
         function watch(reply, ok, err) { if (scene.holdWatch) scene.held.push(function () { ok(reply) }); else ok(reply) }
     }
     property bool holdWatch: false
+    property string hadWallets: ""
     property var held: []
     function releaseWatch() { var h = held; held = []; holdWatch = false; h.forEach(function (f) { f() }) }
 
@@ -120,6 +121,7 @@ Item {
         // What the backend holds of the intents intents_module delivered to it.
         property string unlockWallet: ""
         property string unlockRequest: ""
+        property string unlockRequester: ""
         property string sendFillJson: ""
         property string reviewJson: ""
         signal unlockRequested(string wallet, string request)
@@ -1771,6 +1773,42 @@ Item {
             fake.statusJson = JSON.stringify({ state: "no_wallet", activeNetwork: "stagenet" })
         },
         // ---- the same intents through intents_module: the backend answers, the view shows ----
+        // An unlock while another wallet is open: the sheet says which closes, and asks for no password yet.
+        function (v) {
+            scene.hadWallets = fake.walletsJson
+            fake.walletsJson = JSON.stringify(["w", "savings", "main"].map(function (n) { return { name: n, network: "stagenet" } }))
+            fake.statusJson = JSON.stringify({ state: "ready", wallet: "w", network: "stagenet", activeNetwork: "stagenet" })
+        },
+        function (v) {
+            fake.lastError = "subaddress: an older one"
+            fake.unlockRequester = "zxmr_ui"; fake.unlockRequest = "d0"; fake.unlockWallet = "savings"
+            fake.unlockRequested("savings", "d0")
+        },
+        function (v) {
+            expect("an unlock over another wallet offers to switch", [prop("openWalletSheet", "opened"), shown("unlockSwitchLine"), shown("unlockSwitchButton"),
+                   shown("openPasswordField"), shown("openButton"), shown("openSheetError")], [true, true, true, false, false, false])
+            expect("...naming the app that asks", prop("unlockAskedLine", "text"), "zxmr_ui asked to open this wallet.")
+            fake.statusJson = JSON.stringify({ state: "closing", wallet: "w", network: "stagenet", activeNetwork: "stagenet" })
+        },
+        function (v) {
+            fake.lastError = "close: the wallet is busy"
+            fake.statusJson = JSON.stringify({ state: "ready", wallet: "w", network: "stagenet", activeNetwork: "stagenet" })
+        },
+        function (v) {
+            expect("a close that fails keeps the request, and says why", [prop("openWalletSheet", "opened"), v.unlockPending, prop("openSheetError", "text"), fake.count("dismissUnlock")],
+                   [true, true, "The wallet is busy", 0])
+            fake.lastError = ""
+            fake.statusJson = JSON.stringify({ state: "no_wallet", activeNetwork: "stagenet" })
+        },
+        function (v) {
+            expect("once it closed, the password", [prop("openWalletSheet", "opened"), shown("openPasswordField"), shown("openButton"), shown("unlockSwitchLine")], [true, true, true, false])
+            find(v, "unlockUse_main", 0).clicked()
+            expect("another wallet can be opened instead, said plainly", [prop("openWalletName", "text"), prop("openNameField", "text"), prop("unlockAskedLine", "text")],
+                   ["main", "main", "zxmr_ui asked to open “savings”. If you open this one instead, it is told no."])
+            fake.unlockWallet = ""; fake.unlockRequest = ""; fake.unlockRequester = ""
+            find(v, "openWalletSheet", 0).close()
+            fake.walletsJson = scene.hadWallets
+        },
         function (v) {
             fake.unlockWallet = "asked-for"; fake.unlockRequest = "d1"
             fake.unlockRequested("asked-for", "d1")

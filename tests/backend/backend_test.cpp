@@ -641,23 +641,30 @@ private slots:
     void anUnlockOverAnotherWalletWaitsForThePerson_data() {
         QTest::addColumn<QString>("opened");
         QTest::addColumn<bool>("ok");
-        QTest::newRow("the one asked for") << "w2" << true;
-        QTest::newRow("another") << "w3" << false;
+        QTest::newRow("the one asked for") << "savings" << true;
+        QTest::newRow("another") << "main" << false;
     }
     void anUnlockOverAnotherWalletWaitsForThePerson() {
         QFETCH(QString, opened);
         QFETCH(bool, ok);
         wallet().answer("wallet_status", kOpen);
+        wallet().answer("list_wallets", kWallets);
         start();
-        b->deliver("d70", "monero.wallet.unlock", "{\"wallet\":\"w2\"}", "probe_backend");
-        QTRY_COMPARE_WITH_TIMEOUT(b->unlockWallet(), QStringLiteral("w2"), 5000);
+        // One that is not there is refused: nobody closes a wallet for it.
+        b->deliver("d69", "monero.wallet.unlock", "{\"wallet\":\"nowhere\"}", "probe_backend");
+        QTRY_COMPARE_WITH_TIMEOUT(intents().responds.size(), 1, 5000);
+        QVERIFY(!intents().responds.at(0).ok);
+        QCOMPARE(b->unlockWallet(), QString());
+        intents().responds.clear();
+        b->deliver("d70", "monero.wallet.unlock", "{\"wallet\":\"savings\"}", "probe_backend");
+        QTRY_COMPARE_WITH_TIMEOUT(b->unlockWallet(), QStringLiteral("savings"), 5000);
         QCOMPARE(b->unlockRequester(), QStringLiteral("probe_backend"));
         wallet().answer("close_wallet", "{\"ok\":true,\"jobId\":\"c1\"}");
         wallet().answer("job_status", "{\"ok\":true,\"jobId\":\"c1\",\"state\":\"done\"}");
         b->closeWallet();
         wallet().answer("wallet_status", kClosed);
         QTRY_VERIFY_WITH_TIMEOUT(!b->busy(), 5000);
-        QCOMPARE(b->unlockWallet(), QStringLiteral("w2"));
+        QCOMPARE(b->unlockWallet(), QStringLiteral("savings"));
         QVERIFY(intents().responds.isEmpty());
         wallet().answer("open_wallet", "{\"ok\":true,\"jobId\":\"o1\"}");
         wallet().answer("job_status", "{\"ok\":true,\"jobId\":\"o1\",\"state\":\"done\"}");

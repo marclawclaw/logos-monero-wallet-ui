@@ -1084,7 +1084,9 @@ void MoneroWalletUiBackend::takeNext() {
 
 // A wallet already open answers at once; otherwise the request waits for the person.
 void MoneroWalletUiBackend::takeUnlock(const QString &dispatch, const QString &wallet, const QString &requester) {
-    if (wallet.isEmpty()) {
+    static const QRegularExpression control(QStringLiteral("[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}]"),
+                                            QRegularExpression::UseUnicodePropertiesOption);
+    if (wallet.isEmpty() || wallet.size() > 256 || wallet.contains(control)) {
         qInfo().noquote() << "phi_monero_wallet_ui: monero.wallet.unlock for" << requester << "names no wallet";
         respondIntent(kUnlock, dispatch, false, {}, QStringLiteral("bad_request"));
         return;
@@ -1095,6 +1097,17 @@ void MoneroWalletUiBackend::takeUnlock(const QString &dispatch, const QString &w
     const QJsonObject st = parse(statusJson());
     const QString state = st.value("state").toString();
     const bool open = state == QLatin1String("ready") || state == QLatin1String("syncing");
+    // Nobody is asked to close a wallet for one that is not there.
+    if (open && st.value("wallet").toString() != wallet) {
+        bool known = false;
+        for (const QJsonValue &v : QJsonDocument::fromJson(walletsJson().toUtf8()).array())
+            known = known || v.toObject().value("name").toString() == wallet;
+        if (!known) {
+            qInfo().noquote() << "phi_monero_wallet_ui: monero.wallet.unlock for" << requester << "names a wallet that is not here";
+            respondIntent(kUnlock, dispatch, false, {}, QStringLiteral("no such wallet"));
+            return;
+        }
+    }
     // An open running now for the same wallet answers this request too.
     const bool opening = m_pendingKind == QLatin1String("open") && !pendingJobId().isEmpty();
     m_unlockRequesters.insert(dispatch, requester);
