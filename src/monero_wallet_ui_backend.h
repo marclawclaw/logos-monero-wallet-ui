@@ -3,6 +3,7 @@
 #include <functional>
 
 #include <QElapsedTimer>
+#include <QHash>
 #include <QJsonObject>
 #include <QObject>
 #include <QSet>
@@ -209,6 +210,7 @@ private:
     // The monero.wallet.unlock deliveries: the one on screen (unlockWallet, unlockRequest), and those
     // waiting on an open. m_unlockExpiry drops the one on screen at intents_module's deadline.
     UnlockBook m_unlocks;
+    QHash<QString, QString> m_unlockRequesters;  // by dispatch, until answered
     QTimer m_unlockExpiry;
     // The monero.wallet.review_send delivery waiting for an answer.
     QString m_reviewDispatch;

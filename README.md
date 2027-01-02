@@ -73,8 +73,13 @@ gives it).
 - **ok** `{}` once that wallet is open: at once if it already is, or when an open running for it settles.
 - **cancelled**: the person closed the sheet without opening, or the app's tab closed.
 - **bad_request**: `wallet` missing or empty.
-- **failed**: the open failed (not on a wrong password: the sheet stays, saying to try again), or the app
-  closed while the open ran. A second unlock ends the first on screen.
+- **failed**: the open failed (not on a wrong password: the sheet stays, saying to try again), the person
+  opened another wallet instead, or the app closed while the open ran. A second unlock ends the first on
+  screen.
+
+The sheet names the app that asks. With **another wallet open** it says which one closes, and asks for the
+password once the person has closed it there. **Use another wallet** lists the others: opening one is the
+person's choice, and the app that asked hears **failed**, never ok for a wallet it did not name.
 
 ### `monero.accounts.manage {}` (hand-off)
 

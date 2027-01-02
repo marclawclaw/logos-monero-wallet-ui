@@ -636,6 +636,38 @@ private slots:
         QVERIFY(intents().responds.at(0).ok);
     }
 
+    // With another wallet open the unlock waits on screen, naming who asks: the person closes that
+    // wallet there and opens the one asked for, or another, which answers failed.
+    void anUnlockOverAnotherWalletWaitsForThePerson_data() {
+        QTest::addColumn<QString>("opened");
+        QTest::addColumn<bool>("ok");
+        QTest::newRow("the one asked for") << "w2" << true;
+        QTest::newRow("another") << "w3" << false;
+    }
+    void anUnlockOverAnotherWalletWaitsForThePerson() {
+        QFETCH(QString, opened);
+        QFETCH(bool, ok);
+        wallet().answer("wallet_status", kOpen);
+        start();
+        b->deliver("d70", "monero.wallet.unlock", "{\"wallet\":\"w2\"}", "probe_backend");
+        QTRY_COMPARE_WITH_TIMEOUT(b->unlockWallet(), QStringLiteral("w2"), 5000);
+        QCOMPARE(b->unlockRequester(), QStringLiteral("probe_backend"));
+        wallet().answer("close_wallet", "{\"ok\":true,\"jobId\":\"c1\"}");
+        wallet().answer("job_status", "{\"ok\":true,\"jobId\":\"c1\",\"state\":\"done\"}");
+        b->closeWallet();
+        wallet().answer("wallet_status", kClosed);
+        QTRY_VERIFY_WITH_TIMEOUT(!b->busy(), 5000);
+        QCOMPARE(b->unlockWallet(), QStringLiteral("w2"));
+        QVERIFY(intents().responds.isEmpty());
+        wallet().answer("open_wallet", "{\"ok\":true,\"jobId\":\"o1\"}");
+        wallet().answer("job_status", "{\"ok\":true,\"jobId\":\"o1\",\"state\":\"done\"}");
+        b->openWallet(opened, "pw");
+        QTRY_COMPARE_WITH_TIMEOUT(intents().responds.size(), 1, 5000);
+        QCOMPARE(intents().responds.at(0).dispatch, QStringLiteral("d70"));
+        QCOMPARE(intents().responds.at(0).ok, ok);
+        QCOMPARE(b->unlockRequester(), QString());
+    }
+
     // A mistyped password ends nothing: the unlock goes back on screen for the person to try again,
     // and the next open answers it. It used to answer failed while the sheet said to try again.
     void aMistypedPasswordKeepsTheUnlock() {

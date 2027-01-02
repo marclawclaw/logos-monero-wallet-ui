@@ -62,6 +62,8 @@ Item {
     readonly property string backendFill: ready ? (backend.sendFillJson || "") : ""
     readonly property var backendReview: ready ? j(backend.reviewJson, "{}") : ({})
     readonly property bool unlockPending: backendUnlock !== ""
+    // Another app asked for a wallet while this one is open: the open sheet offers to close it first.
+    readonly property bool unlockSwitching: unlockPending && walletOpen
     // The intents_module request the open sheet shows, handed back when it closes without an open.
     property string backendUnlockRequest: ""
     // What another app asked this wallet to share (monero.wallet.receive_address, monero.wallet.tx_key),
@@ -445,7 +447,7 @@ Item {
     // Also when the view comes up after the request arrived.
     onBackendUnlockChanged: {
         root.backendUnlockRequest = root.backendUnlock !== "" ? backend.unlockRequest : ""
-        if (root.backendUnlock !== "" && !root.walletOpen) root.openWalletNamed(root.backendUnlock)
+        if (root.backendUnlock !== "") root.openWalletNamed(root.backendUnlock)
     }
     onBackendFillChanged: {
         var f = root.j(root.backendFill, "null")
@@ -606,7 +608,7 @@ Item {
                                          || keysSheet.opened || addWalletSheet.opened || nodeSheet.opened || manageAddressesSheet.opened
                                          || passwordSheet.opened || secretsSheet.opened || forgetSheet.opened || shareSheet.opened || automateSheet.opened || automateAskSheet.opened
     function friendlyError(e) {
-        var t = String(e || "").replace(/^(open|create|restore|status|registry|change password|reveal seed|reveal view key|forget)\s*:\s*/i, "").trim()
+        var t = String(e || "").replace(/^(open|close|create|restore|status|registry|change password|reveal seed|reveal view key|forget)\s*:\s*/i, "").trim()
         if (/invalid password|wrong password/i.test(t)) return "Wrong password. Try again."
         if (/already exists/i.test(t)) return "A wallet with this name already exists. Choose another name."
         if (/invalid (seed|mnemonic)|electrum/i.test(t)) return "That recovery phrase isn't valid. Check the 25 words."
@@ -2443,7 +2445,7 @@ Item {
         objectName: "openWalletSheet"
         closePolicy: root.sheetClosePolicy(root.sheetJob === "open")
         // A literal title: LogosDialog renders it as AutoText and a wallet name is user input (ADR-0006).
-        title: "Open wallet"
+        title: root.unlockSwitching ? "Switch wallet?" : "Open wallet"
         preferredWidth: root.sheetWidth
         onOpened: { root.sheetError = ""; openPw.forceActiveFocus() }
         onClosed: {
@@ -2462,15 +2464,21 @@ Item {
                         textFormat: Text.PlainText; wrapMode: Text.Wrap; Layout.fillWidth: true; Layout.preferredWidth: 1
                         text: (root.automateAsk.requester || "Another app") + " asked to let a module use this wallet. Open it to see what is asked; nothing is allowed yet." }
             LogosText { objectName: "unlockAskedLine"; visible: root.unlockPending; wrapMode: Text.Wrap; Layout.fillWidth: true; Layout.preferredWidth: 1
-                        text: "Another app asked to unlock this wallet." }
+                        textFormat: Text.PlainText
+                        text: (root.ready && root.backend.unlockRequester || "Another app") + " asked to open "
+                              + (root.openTarget === root.backendUnlock ? "this wallet." : "“" + root.backendUnlock + "”. If you open this one instead, it is told no.") }
             LogosText { objectName: "openWalletName"; visible: root.openTarget !== ""; textFormat: Text.PlainText
                         font.pixelSize: Theme.typography.subtitleText; font.weight: Theme.typography.weightBold; Layout.fillWidth: true; elide: Text.ElideRight
                         text: root.openTarget }
+            LogosText { objectName: "unlockSwitchLine"; visible: root.unlockSwitching; textFormat: Text.PlainText; wrapMode: Text.Wrap
+                        Layout.fillWidth: true; Layout.preferredWidth: 1; color: Theme.palette.warning
+                        text: "“" + (root.status.wallet || "") + "” is open. Switching closes it, then asks for this wallet's password. "
+                              + "Apps that use “" + (root.status.wallet || "") + "” wait until you open it again." }
             // Only when no wallet was picked: a driver, or opening by name.
             LogosTextField { id: openNameField; objectName: "openNameField"; visible: root.openTarget === ""
                              placeholderText: "Wallet name"; Layout.fillWidth: true }
             LogosTextField {
-                id: openPw; enabled: root.sheetJob === ""; objectName: "openPasswordField"; placeholderText: "Password (empty if it has none)"
+                id: openPw; visible: !root.unlockSwitching; enabled: root.sheetJob === ""; objectName: "openPasswordField"; placeholderText: "Password (empty if it has none)"
                 echoMode: TextInput.Password; Layout.fillWidth: true
                 // `accepted` belongs to the inner TextInput: LogosTextField is a Control
                 // wrapping one, not a TextField, and assigning onAccepted on the control
@@ -2483,12 +2491,34 @@ Item {
                 }
             }
             LogosText { objectName: "openSheetError"; visible: text !== ""; Layout.fillWidth: true; Layout.preferredWidth: 1; wrapMode: Text.Wrap
-                        textFormat: Text.PlainText; color: Theme.palette.error; text: root.sheetError }
+                        textFormat: Text.PlainText; color: Theme.palette.error
+                        text: root.sheetError !== "" ? root.sheetError : root.unlockSwitching ? root.friendlyError(root.backend.lastError) : "" }
+            // The app asked for one wallet; which one opens is the person's to choose.
+            LogosText { objectName: "unlockOthersLabel"; visible: unlockOthers.count > 0; text: "Use another wallet"
+                        color: Theme.palette.textSecondary; font.pixelSize: Theme.typography.secondaryText; Layout.topMargin: Theme.spacing.small }
+            Flow {
+                visible: unlockOthers.count > 0
+                Layout.fillWidth: true; spacing: Theme.spacing.tiny
+                Repeater {
+                    id: unlockOthers
+                    model: root.unlockPending ? root.walletsOnNetwork.filter(function (w) { return w.name !== root.openTarget && !(root.walletOpen && w.name === root.status.wallet) }) : []
+                    LogosButton {
+                        required property var modelData
+                        objectName: "unlockUse_" + modelData.name
+                        text: root.elideName(modelData.name); enabled: root.sheetJob === "" && !root.busy
+                        onClicked: { openPw.text = ""; root.sheetError = ""; root.openTarget = modelData.name; openNameField.text = modelData.name }
+                    }
+                }
+            }
         }
         rightActions: [
             LogosButton { objectName: "openCancelButton"; text: "Cancel"; enabled: root.sheetJob === ""; onClicked: openWalletSheet.close() },
+            LogosButton { objectName: "unlockSwitchButton"; visible: root.unlockSwitching; text: root.busy ? "Closing…" : "Switch wallet"
+                          variant: LogosButton.Variant.Primary; enabled: root.ready && !root.busy
+                          onClicked: { root.hideSecret(); backend.closeWallet() } },
             LogosButton {
                 id: openButton
+                visible: !root.unlockSwitching
                 objectName: "openButton"; text: root.sheetJob === "open" ? "Opening…" : "Open"
                 variant: LogosButton.Variant.Primary
                 enabled: root.ready && !root.busy && root.sheetJob === "" && openNameField.text !== ""

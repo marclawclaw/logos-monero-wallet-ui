@@ -134,6 +134,8 @@ class MoneroWalletUi
     PROP(QString unlockWallet="" READONLY)
     // That request's id, which the view hands back to dismissUnlock().
     PROP(QString unlockRequest="" READONLY)
+    // The module Logos reports as asking for it, "" when none waits.
+    PROP(QString unlockRequester="" READONLY)
     // monero.wallet.send, taken: { address, amount, by, at, network }, "" when none waits. The view
     // fills the Send tab from it and takes it with takeSendFill().
     PROP(QString sendFillJson="" READONLY)
