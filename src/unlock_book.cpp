@@ -4,10 +4,8 @@ UnlockBook::Answers UnlockBook::take(const std::string &dispatch, const std::str
                                      const std::string &openWallet, const std::string &job,
                                      const std::string &jobWallet, std::int64_t now) {
     if (wallet.empty()) return {{dispatch, false, "bad_request", "names no wallet"}};
-    if (!openWallet.empty()) {
-        const bool mine = openWallet == wallet;
-        return {{dispatch, mine, mine ? "" : "failed", mine ? "finds the wallet open" : "finds another wallet open"}};
-    }
+    // Another wallet open: the person decides on screen whether to close it.
+    if (openWallet == wallet) return {{dispatch, true, "", "finds the wallet open"}};
     // The open in flight is for this wallet: its outcome answers this request too.
     if (!job.empty() && jobWallet == wallet) {
         Answers out = dropJob(job);

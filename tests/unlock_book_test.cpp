@@ -102,13 +102,20 @@ static void an_expired_request_names_every_one_dropped() {
     EXPECT(b.shownDispatch().empty());
 }
 
-// Answered at once: no wallet named, or a wallet already open.
+// Answered at once: no wallet named, or that wallet already open.
 static void answered_at_once() {
     UnlockBook b;
     EXPECT(answered(b.take("a", "", "", "", "", 0), "a", false, "bad_request"));
     EXPECT(answered(b.take("b", "savings", "savings", "", "", 0), "b", true, ""));
-    EXPECT(answered(b.take("c", "savings", "travel", "", "", 0), "c", false, "failed"));
     EXPECT(b.shownDispatch().empty());
+}
+
+// Another wallet open: the request waits for the person, who closes that one first.
+static void another_wallet_open_waits_on_screen() {
+    UnlockBook b;
+    EXPECT(b.take("a", "savings", "travel", "", "", 0).empty());
+    EXPECT(b.shownDispatch() == "a" && b.shownWallet() == "savings");
+    EXPECT(answered(b.walletOpened("savings"), "a", true, ""));
 }
 
 // Any open that settles answers the request on screen: ok only for its wallet.
@@ -218,6 +225,7 @@ int main() {
     a_request_expires_at_the_brokers_deadline();
     an_expired_request_names_every_one_dropped();
     answered_at_once();
+    another_wallet_open_waits_on_screen();
     requests_on_a_lost_job_fail();
     any_open_answers_the_request_on_screen();
     if (failures) {
